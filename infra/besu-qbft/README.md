@@ -43,27 +43,29 @@ The root `.env.example` already points `BESU_RPC_URL` and `BESU_CHAIN_ID` at
 this network. Production deployment keys belong in Hardhat's keystore / HSM; no
 private key should be added to `.env`, Compose, or tracked files.
 
-### Local Deployment Status (28 November 2026 — Audited Safe v1.4.1 + Option B)
+### Local Deployment Status (29 November 2026 — Audited Safe v1.4.1 `2-of-3`)
 
 - Latest network verification passed at `chainId=1337`, `rpcPeerCount=4`,
-  `validatorCount=4`, with chain height advancing cleanly past block `62901`.
-- The initial pre-Option-B deployment (`0x18cd...`, `0xe130...`, `0xf27d...`)
+  `validatorCount=4`, with chain height advancing cleanly past block `66488`.
+- The initial legacy deployment (`0x18cd...`, `0xe130...`, `0xf27d...`)
   completed its 24-hour timelock activation at block `59814`, enrolled the demo
   member at block `59819`, and passed the full live `scripts/demo-local.sh`
   end-to-end flow (upload, index, download verification, version append, and
   hash-chained audit trail) through block `60745`.
-- **Audited Safe v1.4.1 (`2-of-3`) + Option B deployment:** Deployed
+- **Audited Safe v1.4.1 (`2-of-3`) deployment:** Deployed
   `@safe-global/safe-contracts` `1.4.1` (`Safe` singleton, `SafeProxyFactory`,
   `CompatibilityFallbackHandler`), three independent `2-of-3` threshold Safe
   proxies (`consortiumSafe`, `emergencySafe`, `organizationSafe`), and the
-  Option B RRDS contracts (`RrdsTimelockController`, `AccessGovernance`,
-  `FileRegistry`) onto the same local chain at blocks `62877`–`62894`.
+  final RRDS contracts (`RrdsTimelockController`, `AccessGovernance` with
+  member-signed relayed `updateEnvelopeSet`, `FileRegistry`) onto the same local
+  chain at blocks `62877`–`62894`.
 - The 24-hour (`86,400`s) timelocked activation batch (`FILE_REGISTRY_ROLE` +
   demo org registration) was scheduled through a real **`2-of-3`
-  `consortiumSafe.execTransaction`** at block `62898` and becomes executable at
-  `2026-11-29T03:19:33.000Z` via `node contracts/scripts/besu-bootstrap.mjs execute`.
-  See [`contracts/README.md`](../../contracts/README.md) for all recorded
-  Safe and contract addresses.
+  `consortiumSafe.execTransaction`** at block `62898`, executed cleanly on
+  29 November 2026, and verified end-to-end via
+  `node contracts/scripts/verify-full-stack-e2e.mjs`. See
+  [`contracts/README.md`](../../contracts/README.md) for all recorded Safe and
+  contract addresses.
 
 ## Network assumptions and limitations
 

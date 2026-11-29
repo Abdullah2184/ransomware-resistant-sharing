@@ -6,9 +6,9 @@ nor the indexer can violate trust boundaries:
 
 | Role | Purpose | Privileges |
 | --- | --- | --- |
-| `rrfs_migrator` | Runs versioned SQLx migrations (`crates/metadata_store/migrations/`) | Schema `USAGE, CREATE`, DDL owner |
+| `rrfs_migrator` | Runs versioned SQLx migrations (`crates/metadata_store/migrations/`, `0001`–`0007`) via `rrds-migrate run` | Schema `USAGE, CREATE`, DDL owner |
 | `rrfs_indexer` | Runs `services/indexer` event ingestion and projection rebuilds (`DATABASE_MIGRATION_MODE=verify`) | `SELECT, INSERT, UPDATE, DELETE` on all 12 indexer/projection tables (`indexer_checkpoints`, `indexed_contract_events`, `indexer_projection_chain`, `organizations_projection`, `members_projection`, `member_keys_projection`, `folders_projection`, `files_projection`, `versions_projection`, `access_projection`, `historical_read_access_projection`, `envelope_sets_projection`) + `SELECT` on `_sqlx_migrations`; **zero** access to `gateway_*` tables |
-| `rrfs_gateway` | Runs `services/gateway` API (`DATABASE_MIGRATION_MODE=verify`) | `SELECT` only on indexer projections + `_sqlx_migrations`; `SELECT, INSERT, UPDATE, DELETE` on `gateway_login_challenges`, `gateway_sessions`, `gateway_used_access_nonces`, `gateway_rate_buckets`; append-only (`SELECT, INSERT`) on `gateway_audit_events` + sequence `USAGE, SELECT` |
+| `rrfs_gateway` | Runs `services/gateway` API (`DATABASE_MIGRATION_MODE=verify`) | `SELECT` only on indexer projections + `_sqlx_migrations`; `SELECT, INSERT, UPDATE, DELETE` on `gateway_login_challenges`, `gateway_sessions`, `gateway_used_access_nonces`, `gateway_rate_buckets`, `gateway_relayed_transactions`, `gateway_orphan_blobs`; append-only (`SELECT, INSERT`) on `gateway_audit_events` + sequence `USAGE, SELECT` |
 | `rrfs_audit_reader` *(optional)* | Dedicated read-only audit/SIEM inspection role (§7.4) | `SELECT` only on `gateway_audit_events` |
 
 ## Applying Role Grants

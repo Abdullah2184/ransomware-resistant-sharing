@@ -5345,4 +5345,358 @@ mod http_tests {
             .unwrap();
         assert_eq!(alice_hist.status(), reqwest::StatusCode::OK);
     }
+
+    #[tokio::test]
+    #[ignore = "requires DATABASE_URL (PostgreSQL), live Besu QBFT RPC (BESU_RPC_URL), and live IPFS"]
+    async fn gateway_live_besu_postgres_login_challenge_and_rate_limiting() {
+        let database_url = std::env::var("DATABASE_URL")
+            .expect("DATABASE_URL must be set when running zero-mock live PostgreSQL+Besu tests");
+        let rpc_url =
+            std::env::var("BESU_RPC_URL").unwrap_or_else(|_| "http://127.0.0.1:8545".to_owned());
+        let access_governance = EvmAddress::from_bytes(
+            domain::hex::parse_fixed_hex::<20>(
+                &std::env::var("CONTRACT_ACCESS_GOVERNANCE_ADDRESS")
+                    .unwrap_or_else(|_| "0x04ec7bde5732ca6c5e04709641c53a564e1c5472".to_owned()),
+            )
+            .expect("valid AccessGovernance address"),
+        );
+        let file_registry = EvmAddress::from_bytes(
+            domain::hex::parse_fixed_hex::<20>(
+                &std::env::var("CONTRACT_FILE_REGISTRY_ADDRESS")
+                    .unwrap_or_else(|_| "0xeae1730d50eb47b7573c682afa2ee4995ba1968d".to_owned()),
+            )
+            .expect("valid FileRegistry address"),
+        );
+
+        let metadata = metadata_store::PostgresStore::connect(&database_url)
+            .await
+            .expect("connect to PostgreSQL");
+        metadata.migrate().await.expect("apply migrations");
+        let pool = metadata.pool().clone();
+        let store = crate::store::GatewayStore::new(pool.clone());
+        let chain = chain_adapter::BesuClient::new(&rpc_url).expect("BesuClient");
+
+        // Build real IpfsClusterStore (zero mock types anywhere in AppState).
+        let workspace_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("workspace root")
+            .to_path_buf();
+        let kubo_urls: Vec<String> = std::env::var("IPFS_API_URLS")
+            .unwrap_or_else(|_| "http://127.0.0.1:15001,http://127.0.0.1:15002".to_owned())
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let cluster_urls: Vec<String> = std::env::var("IPFS_CLUSTER_API_URL")
+            .unwrap_or_else(|_| "http://127.0.0.1:9094".to_owned())
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let cluster_user =
+            std::env::var("IPFS_CLUSTER_USERNAME").unwrap_or_else(|_| "rrfs-admin".to_owned());
+        let raw_pw_file = std::env::var("IPFS_CLUSTER_PASSWORD_FILE")
+            .unwrap_or_else(|_| "infra/ipfs-cluster/secrets/cluster-api-password".to_owned());
+        let pw_path = if std::path::PathBuf::from(&raw_pw_file).is_file() {
+            std::path::PathBuf::from(&raw_pw_file)
+        } else {
+            workspace_root.join(&raw_pw_file)
+        };
+        let cluster_password = std::fs::read_to_string(&pw_path)
+            .expect("read IPFS Cluster password file")
+            .trim()
+            .to_owned();
+        let live_ipfs = ipfs_adapter::IpfsClusterStore::new(ipfs_adapter::IpfsConfig {
+            kubo_api_urls: kubo_urls,
+            cluster_api_urls: cluster_urls,
+            cluster_credentials: ipfs_adapter::ClusterCredentials::new(
+                cluster_user,
+                cluster_password,
+            ),
+            request_timeout: std::time::Duration::from_secs(15),
+            replication_timeout: std::time::Duration::from_secs(15),
+            replication_poll_interval: std::time::Duration::from_millis(250),
+            max_upload_bytes: 8 * 1024 * 1024,
+        })
+        .expect("real IpfsClusterStore");
+
+        // Reset loopback source rate buckets before starting for deterministic verification.
+        let loopback_source_id = crate::store::source_identifier("127.0.0.1");
+        let _ = sqlx::query(
+            "DELETE FROM gateway_rate_buckets WHERE bucket_key LIKE $1 OR bucket_key = $2",
+        )
+        .bind(format!("src:%:{loopback_source_id}"))
+        .bind(format!("invalid_sig_src:{loopback_source_id}"))
+        .execute(&pool)
+        .await;
+
+        let chain_id = 1337u64;
+        let audience = "rrds-zero-mock-auth-ratelimit-test".to_owned();
+        let config = GatewayConfig {
+            environment: crate::config::RuntimeEnvironment::Development,
+            bind: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            database_url,
+            besu_rpc_url: rpc_url,
+            chain_id,
+            access_governance,
+            file_registry,
+            audience: audience.clone(),
+            challenge_ttl_seconds: 120,
+            session_ttl_seconds: 900,
+            rate_limit_capacity: 5,
+            rate_limit_refill_per_second: 0.001,
+            member_rate_limit_capacity: 3,
+            member_rate_limit_refill_per_second: 0.001,
+            org_rate_limit_capacity: 100,
+            org_rate_limit_refill_per_second: 1.0,
+            invalid_sig_limit_capacity: 2,
+            invalid_sig_limit_refill_per_second: 0.001,
+            max_concurrent_streams: 32,
+            min_pin_replicas: 2,
+            default_tx_gas_limit: 2_000_000,
+            transaction_confirmation_timeout_seconds: 30,
+            orphan_retention_seconds: 3600,
+            storage_health_interval_seconds: 30,
+            max_blob_upload_bytes: 8 * 1024 * 1024,
+        };
+        let state = AppState::new(store, chain, live_ipfs, config);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            axum::serve(
+                listener,
+                router(state).into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        let base_url = format!("http://{addr}");
+        let client = reqwest::Client::new();
+
+        let run_tag = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let mut member_bytes = [0xd1u8; 32];
+        member_bytes[24..32].copy_from_slice(&run_tag.to_be_bytes());
+        let unregistered_member = MemberId::from_bytes(member_bytes);
+        let custody = DevelopmentKeyCustody::generate(
+            unregistered_member,
+            KeyVersion::new(1).unwrap(),
+            KeyVersion::new(1).unwrap(),
+        )
+        .unwrap();
+        let pub_id = custody.public_identity().await.unwrap();
+
+        let audit_seq_before: i64 =
+            sqlx::query_scalar("SELECT COALESCE(MAX(sequence), 0) FROM gateway_audit_events")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+
+        // 1. Challenge bad cases (malformed JSON + invalid memberId) consume src:auth.challenge budget.
+        let bad_json = client
+            .post(format!("{base_url}/v1/auth/challenge"))
+            .header("content-type", "application/json")
+            .body("{not-json")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_json.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        let bad_member = client
+            .post(format!("{base_url}/v1/auth/challenge"))
+            .json(&json!({ "memberId": "not-a-hex-id" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_member.status(), reqwest::StatusCode::BAD_REQUEST);
+
+        // 2. Valid challenge for unregistered member succeeds (does not leak registration) and persists in PostgreSQL.
+        let ch_resp = client
+            .post(format!("{base_url}/v1/auth/challenge"))
+            .json(&json!({ "memberId": unregistered_member.to_string() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ch_resp.status(), reqwest::StatusCode::OK);
+        let challenge: LoginChallenge = ch_resp.json().await.unwrap();
+        assert_eq!(challenge.audience, audience);
+        assert_eq!(challenge.protocol_version, 1);
+        assert_eq!(challenge.expires_at, challenge.issued_at + 120);
+
+        let challenge_rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM gateway_login_challenges WHERE member_id = $1 AND consumed_at IS NULL",
+        )
+        .bind(unregistered_member.to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(challenge_rows, 1);
+
+        // 3. Challenge tampering bad cases against POST /v1/auth/session (wrong audience & expired challenge).
+        let mut wrong_aud = challenge.clone();
+        wrong_aud.audience = "wrong-gateway-audience".to_owned();
+        let wrong_aud_resp = client
+            .post(format!("{base_url}/v1/auth/session"))
+            .json(&json!({ "challenge": wrong_aud, "signature": format!("0x{}", "11".repeat(65)) }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong_aud_resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let mut expired_ch = challenge.clone();
+        expired_ch.issued_at = 1;
+        expired_ch.expires_at = 2;
+        let expired_resp = client
+            .post(format!("{base_url}/v1/auth/session"))
+            .json(
+                &json!({ "challenge": expired_ch, "signature": format!("0x{}", "11".repeat(65)) }),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(expired_resp.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        // 4. Signed login by unregistered member checked against LIVE Besu QBFT -> 401,
+        //    then invalid_sig_src:* PostgreSQL token bucket triggers 429 on the 3rd invalid attempt.
+        let nonce_bytes = domain::hex::parse_fixed_hex::<32>(&challenge.nonce).unwrap();
+        let digest = LoginChallengeDigestInput::new(
+            unregistered_member,
+            OperationNonce::from_bytes(nonce_bytes),
+            challenge.issued_at,
+            challenge.expires_at,
+            challenge.audience.clone(),
+            challenge.protocol_version,
+        )
+        .unwrap()
+        .digest(&Eip712Domain::gateway(
+            ChainId::from_u64(chain_id),
+            access_governance,
+        ))
+        .unwrap();
+        let sig = custody
+            .sign_typed_digest(&pub_id.signing_key_id, &digest)
+            .await
+            .unwrap();
+        let session_payload = json!({
+            "challenge": challenge,
+            "signature": encode_hex(sig.as_bytes()),
+        });
+        for attempt in 1..=2 {
+            let resp = client
+                .post(format!("{base_url}/v1/auth/session"))
+                .json(&session_payload)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                resp.status(),
+                reqwest::StatusCode::UNAUTHORIZED,
+                "invalid/unregistered attempt {attempt} must return 401 before bucket exhaustion"
+            );
+        }
+        let throttled_sig = client
+            .post(format!("{base_url}/v1/auth/session"))
+            .json(&session_payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            throttled_sig.status(),
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            "3rd invalid signature must trigger PostgreSQL invalid_sig_src:* 429"
+        );
+
+        // 5. Exhaust remaining src:auth.challenge:* tokens (3 used above out of capacity 5 -> 2 left),
+        //    then verify next challenge returns 429 Too Many Requests.
+        for _ in 0..2 {
+            let r = client
+                .post(format!("{base_url}/v1/auth/challenge"))
+                .json(&json!({ "memberId": unregistered_member.to_string() }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), reqwest::StatusCode::OK);
+        }
+        let throttled_challenge = client
+            .post(format!("{base_url}/v1/auth/challenge"))
+            .json(&json!({ "memberId": unregistered_member.to_string() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            throttled_challenge.status(),
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            "exhausting src:auth.challenge:* budget must return 429"
+        );
+
+        // 6. Verify persisted PostgreSQL rate buckets and unbroken Keccak-256 audit hash chain.
+        let src_tokens: f64 =
+            sqlx::query_scalar("SELECT tokens FROM gateway_rate_buckets WHERE bucket_key = $1")
+                .bind(format!("src:auth.challenge:{loopback_source_id}"))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(
+            src_tokens < 1.0,
+            "expected exhausted src bucket, got {src_tokens}"
+        );
+
+        let invalid_sig_tokens: f64 =
+            sqlx::query_scalar("SELECT tokens FROM gateway_rate_buckets WHERE bucket_key = $1")
+                .bind(format!("invalid_sig_src:{loopback_source_id}"))
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(
+            invalid_sig_tokens < 1.0,
+            "expected exhausted invalid_sig_src bucket, got {invalid_sig_tokens}"
+        );
+
+        let new_audit_count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM gateway_audit_events WHERE sequence > $1")
+                .bind(audit_seq_before)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(
+            new_audit_count >= 7,
+            "expected durable audit rows, got {new_audit_count}"
+        );
+
+        let broken_links: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM (
+                SELECT sequence, previous_hash, LAG(record_hash) OVER (ORDER BY sequence) AS prev_rec
+                FROM gateway_audit_events
+             ) t
+             WHERE sequence > $1 AND prev_rec IS NOT NULL AND previous_hash <> prev_rec",
+        )
+        .bind(audit_seq_before)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            broken_links, 0,
+            "audit hash chain must have zero broken links"
+        );
+
+        server_task.abort();
+
+        // Clean up mutable test operational rows (append-only audit rows remain intact).
+        let _ = sqlx::query("DELETE FROM gateway_login_challenges WHERE member_id = $1")
+            .bind(unregistered_member.to_string())
+            .execute(&pool)
+            .await;
+        let _ = sqlx::query(
+            "DELETE FROM gateway_rate_buckets WHERE bucket_key LIKE $1 OR bucket_key = $2",
+        )
+        .bind(format!("src:%:{loopback_source_id}"))
+        .bind(format!("invalid_sig_src:{loopback_source_id}"))
+        .execute(&pool)
+        .await;
+    }
 }

@@ -5,7 +5,7 @@
 --   1. Create login roles with distinct, randomly generated passwords:
 --        rrfs_migrator, rrfs_indexer, rrfs_gateway
 --      (and optionally `rrfs_audit_reader` for dedicated read-only audit/SIEM queries).
---   2. Run SQLx migrations (`0001`..`0006`) as `rrfs_migrator` in the target
+--   2. Run SQLx migrations (`0001`..`0007`) as `rrfs_migrator` in the target
 --      schema (`public` or a dedicated schema such as `rrfs` via `search_path`).
 --   3. Execute this script as a PostgreSQL superuser (or schema owner) with
 --      `search_path` set to the schema containing the migrated tables:

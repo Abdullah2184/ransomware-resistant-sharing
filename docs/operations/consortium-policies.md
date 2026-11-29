@@ -46,9 +46,10 @@ is left implicit or silently guessed by application code.
 - **Gateway boundary (§8.1 deviation note):** ACL mutations and membership
   lifecycle transitions execute directly through the relevant Safe multisig
   against Besu rather than via an unguarded gateway relayer endpoint.
-  `POST /v1/files/{fileId}/versions/{version}/envelopes` relays only Option B
-  member-signed `EnvelopeSetUpdate` payloads after the Organization Safe has
-  finalized the underlying Read ACL grant (see
+  `POST /v1/files/{fileId}/versions/{version}/envelopes` relays only
+  member-signed `EnvelopeSetUpdate` payloads (advancing the off-chain IPFS
+  envelope pointer without mutating any on-chain ACLs; recipients still require
+  an independent Read ACL grant from the Organization Safe — see
   [`docs/adr/governance-authority-and-timelock.md`](../adr/governance-authority-and-timelock.md)).
 
 ## 3. Organization Onboarding & Member Identity Proofing (§9.1, §17 #3)
@@ -120,8 +121,9 @@ is left implicit or silently guessed by application code.
   recovery if an individual member loses key custody MUST include a governed
   organization recovery identity (held under threshold/offline custody) in the
   file's authorized Read ACL and envelope sets at upload/share time, or have an
-  already-authorized co-reader re-wrap the version DEK via Option B after
-  Organization Safe approval.
+  already-authorized co-reader re-wrap the version DEK via a member-signed
+  relayed envelope-set update (`cli share`) after Organization Safe Read ACL
+  approval.
 - **Append-only incident recovery:** Restoring a clean version after ransomware
   follows [`docs/runbooks/ransomware-recovery.md`](../runbooks/ransomware-recovery.md),
   re-encrypts verified plaintext under a fresh DEK, appends a new head version

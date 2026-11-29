@@ -54,6 +54,8 @@ The system provides:
 - **Consortium Operational & Governance Policies (§17):** [`docs/operations/consortium-policies.md`](docs/operations/consortium-policies.md)
 - **Production-Separated Per-Role Compose Templates:** [`infra/compose/README.md`](infra/compose/README.md)
 - **Step-by-Step MVP Demonstration Guide:** [`demo.md`](demo.md)
+- **System Overview HTML Slides:** [`slides/index.html`](slides/index.html)
+- **Full-Stack Zero-Mock Live E2E Verification:** [`contracts/scripts/verify-full-stack-e2e.mjs`](contracts/scripts/verify-full-stack-e2e.mjs)
 - **Scripted Local Demo:** [`scripts/demo-local.sh`](scripts/demo-local.sh)
 - **Detailed Progress & Historical Log:** [`progress_report.md`](progress_report.md)
 - **Living Engineering Review:** [`agentic_review.md`](agentic_review.md)
@@ -126,7 +128,7 @@ Docker Compose co-locates services for development convenience only):
     integration tests (`metadata-store`, `indexer`, `gateway`), Hardhat
     contract tests, and Compose / diff hygiene checks.
   - **Smart contracts & Audited Safe v1.4.1 (`contracts/`):** `AccessGovernance`
-    (Option B member-signed relayed `updateEnvelopeSet` with strictly
+    (member-signed relayed `updateEnvelopeSet` with strictly
     Safe-governed ACL mutations, `17,475` runtime bytes), `FileRegistry`,
     `RrdsTimelockController` (`86,400`s delay), EIP-712/CID libraries, and
     real audited `@safe-global/safe-contracts@1.4.1` `2-of-3` threshold Safe
@@ -175,14 +177,14 @@ Docker Compose co-locates services for development convenience only):
     2-peer Cluster pin -> live indexer sync -> byte-for-byte verified download
     -> V2 append -> contiguous hash-chained audit trail) verified on the initial
     Besu deployment (`blocks 59814..60745`).
-  - **Current active deployment (Safe v1.4.1 `2-of-3` + Option B):** Deployed
+  - **Current active deployment (Safe v1.4.1 `2-of-3` + relayed envelope updates):** Deployed
     at blocks `62877`–`62894` (`consortiumSafe`, `emergencySafe`,
     `organizationSafe` all verified `threshold=2`); 24-hour timelock activation
-    batch scheduled via **`2-of-3` `consortiumSafe.execTransaction`** at block
-    `62898`, executable at **`2026-11-29T03:19:33.000Z`** (see
-    [`contracts/README.md`](contracts/README.md)). Once executed, run
-    `register-member`, update `.env`, and exercise live Safe-governed ACL grant
-    + Option B relayed `cli share`.
+    batch executed cleanly (`FILE_REGISTRY_ROLE live: true`, demo org & member
+    enrolled, see [`contracts/README.md`](contracts/README.md)) and verified
+    with `10/10` zero-mock full-stack live E2E stages (including Safe-governed
+    ACL grants, member-signed relayed `cli share`, login challenge replay &
+    multi-budget `429` rate limits, and `18/18` live Rust integration tests).
   - **Post-MVP deferred:** Hardware HSM / PKCS#11 implementations of
     `KeyCustodyProvider` and `RelayerSigner` (MVP uses explicitly gated
     dev software custody).

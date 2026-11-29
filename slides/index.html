@@ -1,0 +1,972 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RRDS — System Architecture &amp; Technical Overview</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span>RRDS // BLOCKCHAIN-BASED RANSOMWARE-RESISTANT DATA SHARING</span>
+    </div>
+    <div class="controls">
+      <button id="btn-prev" type="button" title="Previous slide (Left Arrow)">&larr; Prev</button>
+      <span id="slide-counter" class="slide-counter">01 / 14</span>
+      <button id="btn-next" type="button" title="Next slide (Right Arrow)">Next &rarr;</button>
+      <button id="btn-overview" type="button" title="Toggle slide overview grid (G)">Grid (G)</button>
+      <button id="btn-notes" type="button" title="Toggle presenter notes (N)">Notes (N)</button>
+    </div>
+  </header>
+
+  <main class="deck">
+    <!-- SLIDE 1: TITLE & EXECUTIVE OVERVIEW -->
+    <section class="slide active" data-notes="Introduce RRDS as a consortium-grade encrypted file-sharing and ransomware-recovery MVP. Highlight that every architectural claim in this deck has been verified end-to-end against live Besu QBFT, Safe v1.4.1, 2-peer IPFS Cluster, and PostgreSQL 18.6.">
+      <div class="slide-header">
+        <div>
+          <div class="eyebrow">RRDS-TS-001 v1.0 &bull; Verified MVP System Overview</div>
+          <h1>Blockchain-Based Ransomware-Resistant Data Sharing</h1>
+        </div>
+        <span class="slide-tag">MVP Verified &bull; Nov 2026</span>
+      </div>
+      <div class="slide-body">
+        <p class="hero-lead">
+          A consortium-operated encrypted document-sharing and incident-recovery platform combining
+          <strong>client-side authenticated encryption</strong>, <strong>content-addressed IPFS Cluster storage</strong>,
+          <strong>Hyperledger Besu QBFT</strong> deterministic finality, <strong>audited Safe v1.4.1 (2-of-3)</strong>
+          multisig governance with a <strong>24-hour Timelock</strong>, and <strong>fail-closed PostgreSQL auditing</strong>.
+        </p>
+
+        <div class="grid-4">
+          <div class="card accent-blue">
+            <h3>Zero-Plaintext Infrastructure</h3>
+            <p>Plaintext files and unwrapped DEKs exist transiently <strong>only</strong> on the user endpoint. Gateways, indexers, PostgreSQL, IPFS peers, and Besu never see plaintext.</p>
+          </div>
+          <div class="card accent-green">
+            <h3>Append-Only Recovery</h3>
+            <p><code>FileRegistry</code> preserves an immutable linear version chain (<code>V1 &rarr; V2 &rarr; V3</code>). Ransomware cannot delete or rewrite clean historical versions.</p>
+          </div>
+          <div class="card accent-indigo">
+            <h3>Authoritative On-Chain ACLs</h3>
+            <p><code>AccessGovernance</code> enforces independent Read/Write ACLs, explicit version-scoped historical grants, and Safe v1.4.1 thresholds. Indexer views never authorize access.</p>
+          </div>
+          <div class="card accent-purple">
+            <h3>Dual-Plane Auditing</h3>
+            <p>State transitions are immutable Besu events; routine reads emit zero chain txs and are durably recorded in an append-only Keccak-256 hash-chained PostgreSQL log.</p>
+          </div>
+        </div>
+
+        <div class="stat-strip">
+          <div class="stat">
+            <div class="stat-value">152 / 152</div>
+            <div class="stat-label">Offline Rust Workspace Tests (0 Clippy Warnings)</div>
+          </div>
+          <div class="stat">
+            <div class="stat-value">17 / 17</div>
+            <div class="stat-label">Live PostgreSQL RBAC, Besu QBFT &amp; IPFS Cluster Tests</div>
+          </div>
+          <div class="stat">
+            <div class="stat-value">37 / 37</div>
+            <div class="stat-label">Solidity, Safe v1.4.1 (2-of-3) &amp; Gas-Bound Tests</div>
+          </div>
+          <div class="stat">
+            <div class="stat-value">10 / 10</div>
+            <div class="stat-label">Zero-Mock Full-Stack Live E2E Stages (Good + Bad Cases)</div>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>Keyboard: &larr; / &rarr; navigate &bull; G grid view &bull; N presenter notes</span>
+        <span>01 / 14</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 2: THREAT MODEL & HONEST SECURITY BOUNDARIES -->
+    <section class="slide" data-notes="Be explicit and honest about security boundaries. Reviewers appreciate clarity on what cryptography and blockchains solve versus what remains an endpoint or operational responsibility.">
+      <div class="slide-header">
+        <div>
+          <div class="eyebrow">01 &bull; Security Model &amp; Honest Boundaries</div>
+          <h2>Threat Model: Enforced Mitigations vs. Explicit Limits</h2>
+        </div>
+        <span class="slide-tag">docs/threat-model.md</span>
+      </div>
+      <div class="slide-body">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:20%">Adversary / Failure</th>
+              <th style="width:45%">Enforced System Mitigations</th>
+              <th style="width:35%">Explicit Residual Limit (MVP)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Compromised Endpoint (Ransomware)</strong></td>
+              <td>Append-only <code>FileRegistry</code> prevents overwriting/deleting prior versions; fresh DEK per version; <code>emergencySafe</code> suspend-only containment; append-only <code>cli restore</code> from a clean host.</td>
+              <td>Cannot prevent active malware from reading plaintext currently open in memory or uploading a corrupted <em>new</em> version while Write ACL is active (no on-chain <code>trustedVersion</code> flag).</td>
+            </tr>
+            <tr>
+              <td><strong>Compromised Gateway / Relayer</strong></td>
+              <td>Never sees plaintext or DEKs. Contracts ignore <code>msg.sender</code> for author identity and recover EIP-712 signatures. Least-privilege <code>rrfs_gateway</code> cannot mutate audit rows or projections.</td>
+              <td>Can deny service or observe traffic timing/sizes. Direct peer-level IPFS access bypassing the gateway falls outside gateway read-audit visibility.</td>
+            </tr>
+            <tr>
+              <td><strong>Compromised IPFS Storage Peer</strong></td>
+              <td>AES-256-GCM 1 MiB chunks with context-bound AAD + RFC 9180 HPKE envelopes. Clients verify CARv1 SHA-256 CIDs &amp; manifest hash <em>before</em> unwrapping DEK; multi-peer pin quorum + failover.</td>
+              <td>Availability degrades if &gt; allowed peers fail simultaneously; CIDs and ciphertext sizes are visible to consortium storage operators.</td>
+            </tr>
+            <tr>
+              <td><strong>Revoked / Departed Member</strong></td>
+              <td>Revoking Read increments <code>readPermissionEpochs</code> (invalidating all prior historical grants), immediately blocks gateway lookups, and excludes member from fresh DEKs on all future versions.</td>
+              <td><strong>No retroactive erasure:</strong> cannot force deletion of plaintext or DEKs a member legitimately decrypted and copied prior to revocation.</td>
+            </tr>
+            <tr>
+              <td><strong>Rogue Deployer / Single Admin</strong></td>
+              <td>Zero deployer admin bypass after deployment. <code>RrdsTimelockController</code> (86,400s) is sole admin of <code>AccessGovernance</code>; all authorities are audited Safe v1.4.1 <code>2-of-3</code> proxies.</td>
+              <td>MVP runs with software dev key custody (gated by unsafe-dev flags, refused under <code>RRDS_ENV=production</code>); HSM/PKCS#11 adapters are post-MVP.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="slide-footer">
+        <span>Zero security theater &mdash; every assumption and limit is documented and tested</span>
+        <span>02 / 14</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 3: TECHNOLOGY STACK & PINNED TOOLCHAIN -->
+    <section class="slide" data-notes="Walk through why each pinned technology was selected: Rust for memory safety + zeroize + compile-time invariants; Solidity 0.8.34 + Safe v1.4.1 + OZ Timelock; Besu QBFT for deterministic finality with zero gas price; Kubo + IPFS Cluster for content-addressed replication; PostgreSQL 18.6 for ACID nonces, rate limits, projections, and tamper-evident auditing.">
+      <div class="slide-header">
+        <div>
+          <div class="eyebrow">02 &bull; Engineering Stack</div>
+          <h2>Pinned Technology Stack &amp; Design Rationale</h2>
+        </div>
+        <span class="slide-tag">Offline --locked Builds</span>
+      </div>
+      <div class="slide-body">
+        <div class="grid-2">
+          <div class="card accent-blue">
+            <h3>Rust Workspace <span class="pill blue">1.99.1 &bull; Edition 2024</span></h3>
+            <ul>
+              <li><strong>12 Workspace Crates + Test Crate:</strong> single-binary <code>cli</code>, <code>gateway</code>, <code>indexer</code>, and standalone <code>rrds-migrate</code>.</li>
+              <li><strong>Memory &amp; Secret Safety:</strong> zero GC pauses, compile-time typed IDs (<code>FileId</code>, <code>EpochId</code>, <code>ContentCid</code>), automatic <code>zeroize</code> on DEKs, round keys, and plaintext buffers.</li>
+              <li><strong>Runtime Crates:</strong> <code>axum 0.8.9</code>, <code>tokio 1.54.1</code>, <code>sqlx 0.9.0</code>, <code>aes-gcm 0.11.1</code>, <code>hpke 0.15.1</code>, <code>k256</code>.</li>
+            </ul>
+          </div>
+          <div class="card accent-indigo">
+            <h3>Smart Contracts &amp; Governance <span class="pill blue">Solidity 0.8.34</span></h3>
+            <ul>
+              <li><strong>Hardhat <code>3.21.2</code> + Node <code>26.13.0</code> + pnpm <code>12.18.0</code>:</strong> deterministic Foundry-style Solidity tests + viem Node.js integration tests.</li>
+              <li><strong>OpenZeppelin <code>5.6.1</code>:</strong> <code>AccessControl</code> + 24-hour <code>TimelockController</code> (<code>minDelay = 86,400s</code>).</li>
+              <li><strong>Audited Safe v1.4.1 (<code>@safe-global/safe-contracts</code>):</strong> real <code>2-of-3</code> proxy smart accounts (<code>consortiumSafe</code>, <code>emergencySafe</code>, <code>organizationSafe</code>).</li>
+            </ul>
+          </div>
+          <div class="card accent-green">
+            <h3>Permissioned Ledger <span class="pill green">Besu 26.11.0 QBFT</span></h3>
+            <ul>
+              <li><strong>Immediate Finality:</strong> 4 independent QBFT validators (<code>N &ge; 3f + 1</code>, 3-validator quorum); zero probabilistic reorgs once committed.</li>
+              <li><strong>Zero-Gas-Price Private EVM:</strong> London EVM with <code>--min-gas-price=0</code>, <code>baseFeePerGas=0</code>, retaining EVM gas metering (<code>2M</code> tx / <code>30M</code> block bounds).</li>
+              <li><strong>RPC Isolation:</strong> dedicated non-validator RPC node; validators never expose JSON-RPC.</li>
+            </ul>
+          </div>
+          <div class="card accent-amber">
+            <h3>Storage, Metadata &amp; Packaging <span class="pill amber">Kubo / Cluster / PG</span></h3>
+            <ul>
+              <li><strong>Kubo <code>0.43.1</code> + IPFS Cluster <code>1.1.6</code>:</strong> private swarm (<code>swarm.key</code>), public HTTP gateway disabled, CRDT multi-peer pinning (<code>MIN_PIN_REPLICAS</code>).</li>
+              <li><strong>PostgreSQL <code>18.6</code>:</strong> SQLx migrations <code>0001</code>&ndash;<code>0007</code>, 4-role least-privilege RBAC (<code>init-roles.sql</code>), append-only audit triggers.</li>
+              <li><strong>Deployment:</strong> multi-stage <code>Dockerfile</code> (<code>gateway</code>, <code>indexer</code>, <code>migrate</code>) + per-host <code>infra/compose/</code> templates with Caddy TLS.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="callout">
+          <strong>Lightweight Chain Adapter ADR:</strong> <code>crates/chain_adapter</code> uses the workspace's already-pinned <code>reqwest</code>, <code>serde_json</code>, <code>sha3</code>, and <code>k256</code> for ABI encoding, Type-2 RLP signing, and bounded JSON-RPC retries &mdash; keeping offline <code>--locked</code> builds fast and auditable behind clean port traits.
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>docs/decisions/README.md &bull; docs/adr/chain-adapter-rpc-and-relayer.md</span>
+        <span>03 / 14</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 4: MULTI-HOST PRODUCTION TOPOLOGY & TRUST BOUNDARIES -->
+    <section class="slide" data-notes="Explain clearly that while local development co-locates Docker Compose containers on one host, production strictly separates every trust domain onto independent hosts and administrative organizations using infra/compose/.">
+      <div class="slide-header">
+        <div>
+          <div class="eyebrow">03 &bull; Deployment Architecture</div>
+          <h2>Multi-Host Production Topology &amp; Trust Boundaries</h2>
+        </div>
+        <span class="slide-tag">infra/compose/</span>
+      </div>
+      <div class="slide-body">
+        <div class="diagram-box">
+          <svg viewBox="0 0 1120 340" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <marker id="arrowBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+              </marker>
+              <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399" />
+              </marker>
+              <marker id="arrowAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24" />
+              </marker>
+            </defs>
+
+            <!-- Zone 1: User Endpoint -->
+            <rect x="12" y="20" width="210" height="300" rx="14" fill="#13253f" stroke="#34d399" stroke-width="2" />
+            <text x="117" y="46" text-anchor="middle" fill="#34d399" font-family="monospace" font-size="11" font-weight="700">USER ENDPOINT HOST</text>
+            <text x="117" y="64" text-anchor="middle" fill="#a7f3d0" font-size="11">ONLY Plaintext &amp; DEK Zone</text>
+            <rect x="28" y="82" width="178" height="58" rx="8" fill="#0b1326" stroke="#34d399" stroke-opacity="0.45" />
+            <text x="117" y="105" text-anchor="middle" fill="#f1f5f9" font-size="12" font-weight="700">apps/cli (rrds)</text>
+            <text x="117" y="124" text-anchor="middle" fill="#94a3b8" font-size="10.5">AES-256-GCM + HPKE + CARv1</text>
+            <rect x="28" y="156" width="178" height="58" rx="8" fill="#0b1326" stroke="#34d399" stroke-opacity="0.45" />
+            <text x="117" y="179" text-anchor="middle" fill="#f1f5f9" font-size="12" font-weight="700">KeyCustodyProvider</text>
+            <text x="117" y="198" text-anchor="middle" fill="#94a3b8" font-size="10.5">secp256k1 + X25519 (HSM post-MVP)</text>
+            <rect x="28" y="230" width="178" height="72" rx="8" fill="#0b1326" stroke="#64748b" stroke-opacity="0.4" />
+            <text x="117" y="253" text-anchor="middle" fill="#cbd5e1" font-size="11" font-weight="600">Zero Direct Infra Access</text>
+            <text x="117" y="271" text-anchor="middle" fill="#94a3b8" font-size="10">No Besu RPC / No Postgres</text>
+            <text x="117" y="287" text-anchor="middle" fill="#94a3b8" font-size="10">No Kubo or Cluster Admin API</text>
+
+            <!-- Zone 2: Organization Gateway + DB + Indexer -->
+            <rect x="268" y="20" width="380" height="300" rx="14" fill="#141e3b" stroke="#38bdf8" stroke-width="2" />
+            <text x="458" y="46" text-anchor="middle" fill="#38bdf8" font-family="monospace" font-size="11" font-weight="700">ORGANIZATION APPLICATION HOSTS (CIPHERTEXT ONLY)</text>
+
+            <rect x="286" y="64" width="172" height="114" rx="10" fill="#0b1326" stroke="#38bdf8" stroke-opacity="0.55" />
+            <text x="372" y="86" text-anchor="middle" fill="#f1f5f9" font-size="12" font-weight="700">Gateway + Caddy TLS</text>
+            <text x="372" y="104" text-anchor="middle" fill="#94a3b8" font-size="10">gateway.yaml (127.0.0.1:8080)</text>
+            <text x="372" y="122" text-anchor="middle" fill="#bae6fd" font-size="10">Auth, Rate Limit, Audit Chain</text>
+            <text x="372" y="138" text-anchor="middle" fill="#bae6fd" font-size="10">Type-2 Relayer + Reconciler</text>
+            <text x="372" y="154" text-anchor="middle" fill="#bae6fd" font-size="10">OrphanCleaner + HealthMonitor</text>
+            <text x="372" y="170" text-anchor="middle" fill="#34d399" font-size="9.5">DB Role: rrfs_gateway (verify)</text>
+
+            <rect x="476" y="64" width="154" height="114" rx="10" fill="#0b1326" stroke="#818cf8" stroke-opacity="0.55" />
+            <text x="553" y="86" text-anchor="middle" fill="#f1f5f9" font-size="12" font-weight="700">Event Indexer</text>
+            <text x="553" y="104" text-anchor="middle" fill="#94a3b8" font-size="10">indexer.yaml</text>
+            <text x="553" y="124" text-anchor="middle" fill="#c7d2fe" font-size="10">QBFT Finalized Logs</text>
+            <text x="553" y="140" text-anchor="middle" fill="#c7d2fe" font-size="10">Rebuildable Projections</text>
+            <text x="553" y="156" text-anchor="middle" fill="#fbbf24" font-size="9.5">Non-Authoritative Only</text>
+            <text x="553" y="170" text-anchor="middle" fill="#34d399" font-size="9.5">DB Role: rrfs_indexer (verify)</text>
+
+            <rect x="286" y="198" width="344" height="104" rx="10" fill="#0b1326" stroke="#a855f7" stroke-opacity="0.55" />
+            <text x="458" y="220" text-anchor="middle" fill="#f1f5f9" font-size="12" font-weight="700">Dedicated PostgreSQL 18.6 Host (database.yaml &bull; Separate Host)</text>
+            <text x="458" y="240" text-anchor="middle" fill="#e9d5ff" font-size="10.5">4-Role RBAC: rrfs_migrator (DDL) | rrfs_indexer | rrfs_gateway | rrfs_audit_reader</text>
+            <text x="458" y="258" text-anchor="middle" fill="#94a3b8" font-size="10">gateway_audit_events (append-only triggers + Keccak-256 chain) &bull; sessions &bull; rate buckets</text>
+            <text x="458" y="274" text-anchor="middle" fill="#94a3b8" font-size="10">gateway_relayed_transactions &bull; gateway_orphan_blobs &bull; indexed_contract_events &bull; projections</text>
+
+            <!-- Zone 3: Consortium Storage & Besu -->
+            <rect x="694" y="20" width="414" height="142" rx="14" fill="#18223d" stroke="#fbbf24" stroke-width="2" />
+            <text x="901" y="44" text-anchor="middle" fill="#fbbf24" font-family="monospace" font-size="11" font-weight="700">CONSORTIUM PRIVATE IPFS / CLUSTER SWARM</text>
+            <rect x="712" y="58" width="180" height="88" rx="8" fill="#0b1326" stroke="#fbbf24" stroke-opacity="0.45" />
+            <text x="802" y="80" text-anchor="middle" fill="#f1f5f9" font-size="11.5" font-weight="700">Org Storage Host A..N</text>
+            <text x="802" y="98" text-anchor="middle" fill="#94a3b8" font-size="10">ipfs-peer.yaml (1 per org)</text>
+            <text x="802" y="114" text-anchor="middle" fill="#fde68a" font-size="10">Kubo 0.43.1 + Cluster 1.1.6</text>
+            <text x="802" y="130" text-anchor="middle" fill="#94a3b8" font-size="9.5">Private swarm.key &bull; No public GW</text>
+            <rect x="910" y="58" width="180" height="88" rx="8" fill="#0b1326" stroke="#fbbf24" stroke-opacity="0.45" />
+            <text x="1000" y="80" text-anchor="middle" fill="#f1f5f9" font-size="11.5" font-weight="700">Pin Quorum Enforcement</text>
+            <text x="1000" y="98" text-anchor="middle" fill="#94a3b8" font-size="10">CRDT Multi-Peer Pinning</text>
+            <text x="1000" y="114" text-anchor="middle" fill="#fde68a" font-size="10">MIN_PIN_REPLICAS verified</text>
+            <text x="1000" y="130" text-anchor="middle" fill="#94a3b8" font-size="9.5">Before any Besu tx commit</text>
+
+            <rect x="694" y="178" width="414" height="142" rx="14" fill="#18203f" stroke="#818cf8" stroke-width="2" />
+            <text x="901" y="202" text-anchor="middle" fill="#818cf8" font-family="monospace" font-size="11" font-weight="700">CONSORTIUM HYPERLEDGER BESU 26.11.0 QBFT</text>
+            <rect x="712" y="216" width="170" height="88" rx="8" fill="#0b1326" stroke="#818cf8" stroke-opacity="0.5" />
+            <text x="797" y="238" text-anchor="middle" fill="#f1f5f9" font-size="11.5" font-weight="700">Non-Validator RPC</text>
+            <text x="797" y="256" text-anchor="middle" fill="#94a3b8" font-size="10">besu-rpc.yaml</text>
+            <text x="797" y="272" text-anchor="middle" fill="#c7d2fe" font-size="10">Pinned eth_call + Logs</text>
+            <text x="797" y="288" text-anchor="middle" fill="#c7d2fe" font-size="10">Type-2 Relay Intake</text>
+            <rect x="898" y="216" width="192" height="88" rx="8" fill="#0b1326" stroke="#818cf8" stroke-opacity="0.5" />
+            <text x="994" y="238" text-anchor="middle" fill="#f1f5f9" font-size="11.5" font-weight="700">4+ Independent Validators</text>
+            <text x="994" y="256" text-anchor="middle" fill="#94a3b8" font-size="10">besu-validator.yaml</text>
+            <text x="994" y="272" text-anchor="middle" fill="#c7d2fe" font-size="10">QBFT Quorum (N &ge; 3f+1)</text>
+            <text x="994" y="288" text-anchor="middle" fill="#f87171" font-size="9.5">Zero Public JSON-RPC</text>
+
+            <!-- Arrows (clean orthogonal routing; bidirectional where RPC returns polled data) -->
+            <line x1="222" y1="120" x2="282" y2="120" stroke="#34d399" stroke-width="2.2" marker-end="url(#arrowGreen)" />
+            <text x="252" y="109" text-anchor="middle" fill="#a7f3d0" font-size="9.5" font-family="monospace">HTTPS</text>
+            <line x1="372" y1="178" x2="372" y2="195" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrowBlue)" />
+            <line x1="553" y1="178" x2="553" y2="195" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrowBlue)" />
+            <polyline points="372,64 372,54 671,54 671,92 690,92" fill="none" stroke="#fbbf24" stroke-width="2" marker-end="url(#arrowAmber)" />
+            <text x="671" y="47" text-anchor="middle" fill="#fde68a" font-size="9" font-family="monospace">Pin/Stream</text>
+            <polyline points="633,144 676,144 676,238 708,238" fill="none" stroke="#818cf8" stroke-width="2" marker-start="url(#arrowBlue)" marker-end="url(#arrowBlue)" />
+            <text x="671" y="170" text-anchor="middle" fill="#c7d2fe" font-size="8.5" font-family="monospace">Poll</text>
+            <text x="671" y="180" text-anchor="middle" fill="#c7d2fe" font-size="8.5" font-family="monospace">Logs</text>
+            <polyline points="458,162 467,162 467,188 664,188 664,274 708,274" fill="none" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrowBlue)" />
+            <text x="671" y="294" text-anchor="middle" fill="#bae6fd" font-size="8.5" font-family="monospace">RPC/Tx</text>
+            <line x1="882" y1="260" x2="896" y2="260" stroke="#818cf8" stroke-width="2" marker-start="url(#arrowBlue)" marker-end="url(#arrowBlue)" />
+          </svg>
+        </div>
+        <div class="callout warn">
+          <strong>Production vs. Local Demo:</strong> Local development co-locates 10 Docker containers (<code>infra/compose.yaml</code> + <code>infra/besu-qbft/compose.yaml</code>) on one host for testing convenience only. Production splits each role onto separate hosts/organizations using <code>infra/compose/{database,gateway,indexer,ipfs-peer,besu-validator,besu-rpc}.yaml</code> and private/mTLS networking.
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>docs/architecture/deployment-and-boundaries.md &bull; infra/compose/README.md</span>
+        <span>04 / 14</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 5: CLEAN ARCHITECTURE & CRATE BOUNDARIES -->
+    <section class="slide" data-notes="Highlight the strict hexagonal / clean architecture in the Cargo workspace. CI runs automated grep checks on Cargo.toml files on every push so domain/crypto/application/cli can never accidentally pull in sqlx, chain-adapter, or ipfs-adapter.">
+      <div class="slide-header">
+        <div>
+          <div class="eyebrow">04 &bull; Software Architecture</div>
+          <h2>Hexagonal Rust Workspace &amp; CI-Enforced Crate Boundaries</h2>
+        </div>
+        <span class="slide-tag">12 Crates &bull; Zero Leaks</span>
+      </div>
+      <div class="slide-body">
+        <div class="grid-split">
+          <div class="diagram-box">
+            <svg viewBox="0 0 640 360" xmlns="http://www.w3.org/2000/svg">
+              <!-- Layer 1: Core -->
+              <rect x="20" y="255" width="600" height="86" rx="12" fill="#0f2537" stroke="#38bdf8" stroke-width="1.8" />
+              <text x="36" y="276" fill="#38bdf8" font-family="monospace" font-size="10.5" font-weight="700">PURE CORE (ZERO NETWORK / SQL / RUNTIME DEPENDENCIES)</text>
+              <rect x="36" y="286" width="174" height="42" rx="7" fill="#0b1326" stroke="#38bdf8" stroke-opacity="0.5" />
+              <text x="123" y="305" text-anchor="middle" fill="#f1f5f9" font-size="11.5" font-weight="700">crates/domain</text>
+              <text x="123" y="320" text-anchor="middle" fill="#94a3b8" font-size="9.5">IDs, VersionGraph, Hex, Errors</text>
+
+              <rect x="226" y="286" width="188" height="42" rx="7" fill="#0b1326" stroke="#38bdf8" stroke-opacity="0.5" />
+              <text x="320" y="305" text-anchor="middle" fill="#f1f5f9" font-size="11.5" font-weight="700">crates/crypto</text>
+              <text x="320" y="320" text-anchor="middle" fill="#94a3b8" font-size="9.5">AES-GCM, HPKE, EIP-712, CARv1</text>
+
+              <rect x="430" y="286" width="174" height="42" rx="7" fill="#0b1326" stroke="#38bdf8" stroke-opacity="0.5" />
+              <text x="517" y="305" text-anchor="middle" fill="#f1f5f9" font-size="11.5" font-weight="700">crates/ports</text>
+              <text x="517" y="320" text-anchor="middle" fill="#94a3b8" font-size="9.5">Traits &amp; RRDSPKG1 Framing</text>
+
+              <!-- Layer 2: Use Cases & Adapters -->
+              <rect x="20" y="138" width="290" height="100" rx="12" fill="#112a2e" stroke="#34d399" stroke-width="1.8" />
+              <text x="34" y="158" fill="#34d399" font-family="monospace" font-size="10" font-weight="700">CLIENT WORKFLOWS &amp; CUSTODY</text>
+              <rect x="34" y="168" width="262" height="28" rx="6" fill="#0b1326" stroke="#34d399" stroke-opacity="0.45" />
+              <text x="165" y="186" text-anchor="middle" fill="#f1f5f9" font-size="11">crates/application (Auth, Upload, Download, Share)</text>
+              <rect x="34" y="202" width="126" height="26" rx="6" fill="#0b1326" stroke="#34d399" stroke-opacity="0.45" />
+              <text x="97" y="219" text-anchor="middle" fill="#cbd5e1" font-size="10.5">crates/key_custody</text>
+              <rect x="170" y="202" width="126" height="26" rx="6" fill="#0b1326" stroke="#34d399" stroke-opacity="0.45" />
+              <text x="233" y="219" text-anchor="middle" fill="#cbd5e1" font-size="10.5">crates/scanner</text>
+
+              <rect x="330" y="138" width="290" height="100" rx="12" fill="#1e1b3a" stroke="#818cf8" stroke-width="1.8" />
+              <text x="344" y="158" fill="#818cf8" font-family="monospace" font-size="10" font-weight="700">SERVER INFRASTRUCTURE ADAPTERS</text>
+              <rect x="344" y="168" width="128" height="28" rx="6" fill="#0b1326" stroke="#818cf8" stroke-opacity="0.45" />
+              <text x="408" y="186" text-anchor="middle" fill="#f1f5f9" font-size="10.5">chain_adapter</text>
+              <rect x="480" y="168" width="126" height="28" rx="6" fill="#0b1326" stroke="#818cf8" stroke-opacity="0.45" />
+              <text x="543" y="186" text-anchor="middle" fill="#f1f5f9" font-size="10.5">ipfs_adapter</text>
+              <rect x="344" y="202" width="262" height="26" rx="6" fill="#0b1326" stroke="#818cf8" stroke-opacity="0.45" />
+              <text x="475" y="219" text-anchor="middle" fill="#cbd5e1" font-size="10.5">metadata_store (SQLx 0001&ndash;0007 + rrds-migrate)</text>
+
+              <!-- Layer 3: Binaries -->
+              <rect x="20" y="18" width="184" height="96" rx="12" fill="#132b29" stroke="#34d399" stroke-width="2" />
+              <text x="112" y="42" text-anchor="middle" fill="#34d399" font-family="monospace" font-size="11" font-weight="700">apps/cli (rrds)</text>
+              <text x="112" y="62" text-anchor="middle" fill="#cbd5e1" font-size="10.5">13 Thin Commands</text>
+              <text x="112" y="78" text-anchor="middle" fill="#94a3b8" font-size="9.5">GatewayHttpClient Only</text>
+              <text x="112" y="96" text-anchor="middle" fill="#a7f3d0" font-size="9.5">RRDS_ENV=production guard</text>
+
+              <rect x="228" y="18" width="184" height="96" rx="12" fill="#172347" stroke="#38bdf8" stroke-width="2" />
+              <text x="320" y="42" text-anchor="middle" fill="#38bdf8" font-family="monospace" font-size="11" font-weight="700">services/gateway</text>
+              <text x="320" y="62" text-anchor="middle" fill="#cbd5e1" font-size="10.5">Axum HTTP + Relayer</text>
+              <text x="320" y="78" text-anchor="middle" fill="#94a3b8" font-size="9.5">16 Routes + Maintenance</text>
+              <text x="320" y="96" text-anchor="middle" fill="#f87171" font-size="9.5">No key_custody in runtime</text>
+
+              <rect x="436" y="18" width="184" height="96" rx="12" fill="#231c42" stroke="#c084fc" stroke-width="2" />
+              <text x="528" y="42" text-anchor="middle" fill="#c084fc" font-family="monospace" font-size="11" font-weight="700">services/indexer</text>
+              <text x="528" y="62" text-anchor="middle" fill="#cbd5e1" font-size="10.5">QBFT Event Projector</text>
+              <text x="528" y="78" text-anchor="middle" fill="#94a3b8" font-size="9.5">32 Contract/Timelock Events</text>
+              <text x="528" y="96" text-anchor="middle" fill="#e9d5ff" font-size="9.5">Rebuildable / Non-Auth</text>
+            </svg>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:12px;">
+            <div class="card accent-green">
+              <h3>CI Dependency Guardrails</h3>
+              <ul>
+                <li><code>domain</code>, <code>crypto</code>, <code>application</code> cannot depend on <code>sqlx</code>, <code>axum</code>, <code>reqwest</code>, <code>chain-adapter</code>, or <code>ipfs-adapter</code>.</li>
+                <li><code>apps/cli</code> cannot depend on Besu, IPFS, or PostgreSQL crates.</li>
+                <li><code>services/gateway</code> runtime cannot depend on <code>key-custody</code> (dev-dependency only for tests).</li>
+              </ul>
+            </div>
+            <div class="card accent-blue">
+              <h3>Zero Single-Point Duplication</h3>
+              <ul>
+                <li><strong>Hex codecs:</strong> once in <code>crates/domain/src/hex.rs</code>.</li>
+                <li><strong>EIP-712 digests:</strong> once in <code>crates/crypto/src/signing.rs</code> (cross-verified vs Solidity &amp; viem vectors).</li>
+                <li><strong>CARv1 + raw CIDv1:</strong> once in <code>crates/crypto/src/car.rs</code>.</li>
+                <li><strong>Staging framing:</strong> once in <code>crates/ports</code> (<code>RRDSPKG1</code>).</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>.github/workflows/ci.yml enforces crate boundaries on every push &amp; PR</span>
+        <span>05 / 14</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 6: CRYPTOGRAPHY, KEY CUSTODY & UNIXFS STORAGE -->
+    <section class="slide" data-notes="Detail the exact cryptographic primitives and explain the 1 MiB chunk amendment driven by Kubo 0.43.1's 2 MiB chunker ceiling. Emphasize that DownloadService verifies every CID and manifest hash BEFORE calling custody.unwrap_dek.">
+      <div class="slide-header">
+        <div>
+          <div class="eyebrow">05 &bull; Cryptography &amp; Content Addressing</div>
+          <h2>Client-Side Encryption, RFC 9180 HPKE &amp; UnixFS Layout</h2>
+        </div>
+        <span class="slide-tag">crates/crypto &bull; ADR</span>
+      </div>
+      <div class="slide-body">
+        <div class="grid-3">
+          <div class="card accent-green">
+            <h3>AES-256-GCM Chunking</h3>
+            <ul>
+              <li><strong>Fresh per version:</strong> 256-bit <code>DEK</code> (<code>Zeroizing</code>), 32-byte <code>EpochId</code>, 64-bit <code>NoncePrefix</code>.</li>
+              <li><strong>96-bit Nonce:</strong> <code>noncePrefix[8] || chunkIndex[4 BE]</code> (overflow &amp; reuse rejected).</li>
+              <li><strong>Chunk 0:</strong> reserved for optional encrypted <code>privateMetadata</code> (&le; 64 KiB).</li>
+              <li><strong>Chunks 1..N:</strong> <strong>1 MiB</strong> plaintext (<code>1,048,576</code> B &rarr; <code>1,048,592</code> B w/ 16-byte GCM tag).</li>
+              <li><strong>AAD binds:</strong> <code>"rrds/encrypted-content/v1" || fileId || version || epochId || idx || total</code>.</li>
+            </ul>
+          </div>
+          <div class="card accent-blue">
+            <h3>RFC 9180 HPKE Envelopes</h3>
+            <ul>
+              <li><strong>Suite:</strong> Base mode <code>DHKEM(X25519) / HKDF-SHA256 / AES-256-GCM</code> (verified vs RFC 9180 &amp; OpenSSL vectors).</li>
+              <li><strong>Context AAD:</strong> binds <code>fileId</code>, <code>versionNumber</code>, <code>epochId</code>, <code>memberId</code>, and <code>encryptionKeyVersion</code>.</li>
+              <li><strong>Point hardening:</strong> explicitly rejects all RFC 7748 &sect;6.1 low-order Curve25519 points.</li>
+              <li><strong>Envelope Set:</strong> canonical sorted JSON (<code>1..=1,024</code> entries, max 512 KiB), stored separately from ciphertext for zero-re-encryption sharing.</li>
+            </ul>
+          </div>
+          <div class="card accent-amber">
+            <h3>Deterministic UnixFS Profile</h3>
+            <ul>
+              <li><strong>Directory Root (<code>ContentCid</code>):</strong> contains <code>manifest.json</code> + <code>chunks/00000001..N</code> (omits <code>chunks/</code> for 0-byte files).</li>
+              <li><strong>Kubo 0.43.1 flags:</strong> <code>cid-version=1</code>, <code>hash=sha2-256</code>, <code>chunker=size-1048592</code>, <code>raw-leaves=true</code>, <code>pin=false</code>.</li>
+              <li><strong>Exact leaf parity:</strong> each chunk is one raw SHA-256 CIDv1 leaf matching client <code>raw_sha256_cid</code>.</li>
+              <li><strong>Download verification:</strong> CARv1 block digests &amp; <code>manifestHash</code> verified <em>before</em> unwrapping DEK.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="card accent-purple">
+          <h3>Key Custody Boundary (<code>KeyCustodyProvider</code> &amp; <code>RelayerSigner</code>)</h3>
+          <p>
+            <code>sign_typed_digest</code> accepts <strong>only</strong> strongly-typed <code>crypto::TypedDigest</code> (no arbitrary-byte signing oracle), enforces distinct secp256k1 signing vs X25519 encryption keys, EIP-2 low-<code>s</code> canonicalization, and version-bound <code>KeyId</code>s.
+            <strong>MVP Scope (&sect;17 #1):</strong> Uses <code>DevelopmentKeyCustody</code> / <code>DevelopmentRelayerSigner</code> gated behind explicit unsafe-dev flags and <strong>unconditionally refused under <code>RRDS_ENV=production</code></strong> across <code>cli</code>, <code>gateway</code>, and <code>indexer</code>; PKCS#11/HSM adapters plug directly behind the existing traits post-MVP.
+          </p>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>docs/architecture/cryptography-custody-and-storage.md &bull; docs/adr/content-package-unixfs-profile.md</span>
+        <span>06 / 14</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 7: SMART CONTRACTS, AUDITED SAFE v1.4.1 & 24H TIMELOCK -->
+    <section class="slide" data-notes="Highlight that all three governance authorities are real audited Safe v1.4.1 2-of-3 proxy smart contracts deployed and verified on live Besu QBFT, with the 24-hour RrdsTimelockController enforced with zero deployer bypass.">
+      <div class="slide-header">
+        <div>
+          <div class="eyebrow">06 &bull; On-Chain Authority &amp; Governance</div>
+          <h2>Audited Safe v1.4.1 (2-of-3), 24h Timelock &amp; Smart Contracts</h2>
+        </div>
+        <span class="slide-tag">Solidity 0.8.34 &bull; Safe 1.4.1</span>
+      </div>
+      <div class="slide-body">
+        <div class="diagram-box">
+          <svg viewBox="0 0 1100 260" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <marker id="arrG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#818cf8" />
+              </marker>
+            </defs>
+
+            <!-- Safe 1: Consortium -->
+            <rect x="20" y="16" width="230" height="72" rx="10" fill="#1b1c40" stroke="#818cf8" stroke-width="2" />
+            <text x="135" y="40" text-anchor="middle" fill="#c7d2fe" font-family="monospace" font-size="11.5" font-weight="700">consortiumSafe (2-of-3)</text>
+            <text x="135" y="58" text-anchor="middle" fill="#94a3b8" font-size="10">Safe v1.4.1 Proxy</text>
+            <text x="135" y="74" text-anchor="middle" fill="#a5b4fc" font-size="10">PROPOSER + CANCELLER</text>
+
+            <!-- Timelock -->
+            <rect x="295" y="16" width="250" height="72" rx="10" fill="#172447" stroke="#38bdf8" stroke-width="2" />
+            <text x="420" y="40" text-anchor="middle" fill="#38bdf8" font-family="monospace" font-size="11.5" font-weight="700">RrdsTimelockController</text>
+            <text x="420" y="58" text-anchor="middle" fill="#cbd5e1" font-size="10">minDelay = 86,400s (24h)</text>
+            <text x="420" y="74" text-anchor="middle" fill="#34d399" font-size="10">Open Executor &bull; 0 Deployer Bypass</text>
+
+            <!-- Safe 2: Emergency -->
+            <rect x="20" y="106" width="230" height="62" rx="10" fill="#341926" stroke="#f87171" stroke-width="2" />
+            <text x="135" y="129" text-anchor="middle" fill="#fca5a5" font-family="monospace" font-size="11.5" font-weight="700">emergencySafe (2-of-3)</text>
+            <text x="135" y="147" text-anchor="middle" fill="#fecaca" font-size="10">EMERGENCY_SUSPENDER_ROLE</text>
+            <text x="135" y="161" text-anchor="middle" fill="#94a3b8" font-size="9.5">Suspend ONLY (cannot grant/reinstate)</text>
+
+            <!-- Safe 3: Organization -->
+            <rect x="20" y="182" width="230" height="66" rx="10" fill="#132d2b" stroke="#34d399" stroke-width="2" />
+            <text x="135" y="205" text-anchor="middle" fill="#6ee7b7" font-family="monospace" font-size="11.5" font-weight="700">organizationSafe (2-of-3)</text>
+            <text x="135" y="223" text-anchor="middle" fill="#a7f3d0" font-size="10">Members, Keys, Folders, ACLs</text>
+            <text x="135" y="238" text-anchor="middle" fill="#94a3b8" font-size="9.5">Per-org &amp; File Policy Scope</text>
+
+            <!-- AccessGovernance -->
+            <rect x="600" y="16" width="230" height="232" rx="12" fill="#0d1833" stroke="#38bdf8" stroke-width="2" />
+            <text x="715" y="42" text-anchor="middle" fill="#38bdf8" font-family="monospace" font-size="12" font-weight="700">AccessGovernance</text>
+            <text x="715" y="59" text-anchor="middle" fill="#94a3b8" font-size="10">17,475 B (&lt; 24 KiB EIP-170)</text>
+            <text x="616" y="84" fill="#cbd5e1" font-size="10.5">&bull; Organizations &amp; Authorities</text>
+            <text x="616" y="103" fill="#cbd5e1" font-size="10.5">&bull; Versioned Member Keys</text>
+            <text x="616" y="122" fill="#cbd5e1" font-size="10.5">&bull; Independent Read/Write ACL</text>
+            <text x="616" y="141" fill="#cbd5e1" font-size="10.5">&bull; Historical Read + Epochs</text>
+            <text x="616" y="160" fill="#cbd5e1" font-size="10.5">&bull; EnvelopeSet Pointer Store</text>
+            <text x="616" y="182" fill="#34d399" font-size="10">Relayed updateEnvelopeSet()</text>
+            <text x="616" y="198" fill="#94a3b8" font-size="9.5">Signed by active reader; any</text>
+            <text x="616" y="212" fill="#94a3b8" font-size="9.5">relayer; zero ACL mutation</text>
+            <text x="616" y="234" fill="#fbbf24" font-size="9.5">Admin: Timelock ONLY</text>
+
+            <!-- FileRegistry -->
+            <rect x="866" y="16" width="214" height="232" rx="12" fill="#0f232c" stroke="#34d399" stroke-width="2" />
+            <text x="973" y="42" text-anchor="middle" fill="#34d399" font-family="monospace" font-size="12" font-weight="700">FileRegistry</text>
+            <text x="973" y="59" text-anchor="middle" fill="#94a3b8" font-size="10">Holds FILE_REGISTRY_ROLE</text>
+            <text x="882" y="84" fill="#cbd5e1" font-size="10.5">&bull; createFile() atomic V1</text>
+            <text x="882" y="103" fill="#cbd5e1" font-size="10.5">&bull; appendVersion() linear</text>
+            <text x="882" y="122" fill="#cbd5e1" font-size="10.5">&bull; Optimistic parent check</text>
+            <text x="882" y="141" fill="#cbd5e1" font-size="10.5">&bull; Logical Folder Hierarchy</text>
+            <text x="882" y="160" fill="#cbd5e1" font-size="10.5">&bull; CIDv1 + Nonce + Deadline</text>
+            <text x="882" y="186" fill="#bae6fd" font-size="10">On-Chain Only:</text>
+            <text x="882" y="202" fill="#94a3b8" font-size="9.5">manifestHash, contentCid,</text>
+            <text x="882" y="216" fill="#94a3b8" font-size="9.5">envelopeSetCid, epochId</text>
+            <text x="882" y="234" fill="#f87171" font-size="9.5">NEVER file bytes or DEKs</text>
+
+            <!-- Connectors -->
+            <line x1="250" y1="52" x2="291" y2="52" stroke="#818cf8" stroke-width="2" marker-end="url(#arrG)" />
+            <line x1="545" y1="52" x2="596" y2="52" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrG)" />
+            <line x1="250" y1="137" x2="596" y2="137" stroke="#f87171" stroke-width="2" marker-end="url(#arrG)" />
+            <line x1="250" y1="215" x2="596" y2="215" stroke="#34d399" stroke-width="2" marker-end="url(#arrG)" />
+            <line x1="866" y1="120" x2="834" y2="120" stroke="#34d399" stroke-width="2" marker-end="url(#arrG)" />
+          </svg>
+        </div>
+        <div class="grid-4">
+          <div class="card"><h3><code>createFile</code></h3><p><span class="pill green">&lt; 900k gas</span> (~799k measured); atomic file + V1 + initial Read/Write ACL + envelope rev 1.</p></div>
+          <div class="card"><h3><code>appendVersion</code></h3><p><span class="pill green">&lt; 750k gas</span> (~657k measured); strict <code>version == head+1</code> &amp; <code>parentHash == head</code>.</p></div>
+          <div class="card"><h3><code>updateEnvelopeSet</code></h3><p><span class="pill blue">&lt; 250k gas</span> Member-signed relayed pointer advance; checks <code>oldCid</code> continuity; never mutates ACLs.</p></div>
+          <div class="card"><h3><code>setFilePermission</code></h3><p><span class="pill amber">&lt; 150k gas</span> O(1) ACL update; revoking Read increments <code>readPermissionEpochs</code>.</p></div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>docs/contract-api.md &bull; docs/adr/governance-authority-and-timelock.md &bull; contracts/test/GasBounds.ts</span>
+        <span>07 / 14</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 8: AUTHENTICATION, RATE LIMITING & DUAL-PLANE AUDITING -->
+    <section class="slide" data-notes="Emphasize that bearer login tokens NEVER replace contract authorization or per-operation EIP-712 signatures. Point out fail-closed audit ordering and 4-role PostgreSQL RBAC enforced in CI.">
+      <div class="slide-header">
+        <div>
+          <div class="eyebrow">07 &bull; Identity, Sessions &amp; Accountability</div>
+          <h2>EIP-712 Authentication, Multi-Budget Rate Limits &amp; Audit Chain</h2>
+        </div>
+        <span class="slide-tag">docs/architecture/authentication-and-challenge.md</span>
+      </div>
+      <div class="slide-body">
+        <div class="grid-2">
+          <div class="card accent-blue">
+            <h3>Challenge-Response Login &amp; Session Isolation</h3>
+            <ul>
+              <li><strong>1. <code>POST /v1/auth/challenge</code>:</strong> issues random 32-byte nonce, audience (<code>GATEWAY_AUDIENCE</code>), TTL (120s), persisted + audited without revealing if member exists.</li>
+              <li><strong>2. Client signing:</strong> validates clock skew (&le;5s) &amp; audience, signs EIP-712 <code>LoginChallenge</code> inside <code>KeyCustodyProvider</code>.</li>
+              <li><strong>3. <code>POST /v1/auth/session</code>:</strong> recovers low-<code>s</code> signer, verifies active on-chain signing address at Besu QBFT head, atomically consumes challenge, stores only <code>keccak256(token)</code>, writes audit row &rarr; returns token once (saved mode <code>0600</code>).</li>
+              <li><strong>4. <code>DELETE /v1/auth/session</code> (<code>cli logout</code>):</strong> sets <code>revoked_at</code> immediately + appends <code>auth.session.revoke</code>.</li>
+            </ul>
+          </div>
+          <div class="card accent-purple">
+            <h3>Fail-Closed Hash-Chained PostgreSQL Audit</h3>
+            <ul>
+              <li><strong>Hash Chain:</strong> serialized under <code>pg_advisory_xact_lock</code>: <code>record_hash = keccak256(previous_hash || canonical_json)</code>.</li>
+              <li><strong>Fail-Closed Release:</strong> protected CIDs, envelopes, ciphertext streams, and tx reconciliations return <code>503</code> if audit persistence fails.</li>
+              <li><strong>DB-Enforced Immutability:</strong> triggers block <code>UPDATE</code>, <code>DELETE</code>, and <code>TRUNCATE</code> on <code>gateway_audit_events</code>.</li>
+              <li><strong>4-Role RBAC (<code>init-roles.sql</code>):</strong> <code>rrfs_migrator</code> (DDL), <code>rrfs_indexer</code> (projections only), <code>rrfs_gateway</code> (append-only audit + read-only projections), <code>rrfs_audit_reader</code> (read-only audit).</li>
+              <li><strong>Self-Audited Reads:</strong> <code>GET /v1/audit</code> appends <code>audit.query</code> before returning caller's records.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="card accent-amber">
+            <h3>4 Independent PostgreSQL Token Buckets</h3>
+            <p>
+              <code>src:{action}:{hash(ip)}</code> &bull;
+              <code>member:{action}:{memberId}</code> &bull;
+              <code>org:{action}:{orgId}</code> &bull;
+              <code>invalid_sig_src:{hash(ip)}</code> (prevents spoofed invalid signatures from locking out a victim's member ID). Plus <code>GATEWAY_MAX_CONCURRENT_STREAMS</code> semaphore (<code>PermittedReader</code>).
+            </p>
+          </div>
+          <div class="card accent-green">
+            <h3>Operation-Specific EIP-712 Domains</h3>
+            <p>
+              Login proves HTTP identity only. Every action signs a domain-separated typed struct:
+              <code>AccessLookup</code> (PostgreSQL nonce), <code>VersionAppend</code> (<code>FileRegistry</code> nonce),
+              <code>EnvelopeSetUpdate</code> (<code>AccessGovernance</code> nonce), and <code>MemberKeyProof</code>.
+            </p>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>Every HTTP response emits X-Request-Id and structured JSON logs with zero secrets or raw IPs</span>
+        <span>08 / 14</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 9: WORKFLOW 1 — ENCRYPTED UPLOAD & CRASH-SAFE RELAY -->
+    <section class="slide" data-notes="Walk through the pin-before-commit invariant and our two-phase crash-safe transaction relayer: pending metadata is persisted to PostgreSQL immediately after eth_sendRawTransaction and BEFORE confirmation polling.">
+      <div class="slide-header">
+        <div>
+          <div class="eyebrow">08 &bull; Core Workflow 1</div>
+          <h2>Encrypted Upload, Pin-Before-Commit &amp; Crash-Safe Relay</h2>
+        </div>
+        <span class="slide-tag">cli upload / cli modify</span>
+      </div>
+      <div class="slide-body">
+        <div class="diagram-box">
+          <svg viewBox="0 0 1100 220" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <marker id="arrW1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+              </marker>
+            </defs>
+            <!-- 5 Steps -->
+            <rect x="14" y="24" width="194" height="172" rx="12" fill="#132d2b" stroke="#34d399" stroke-width="2" />
+            <text x="111" y="48" text-anchor="middle" fill="#34d399" font-family="monospace" font-size="11" font-weight="700">1. ENDPOINT ENCRYPT</text>
+            <text x="26" y="72" fill="#e2e8f0" font-size="10.5">&bull; Regular file check</text>
+            <text x="26" y="90" fill="#e2e8f0" font-size="10.5">&bull; PreUploadScanner</text>
+            <text x="26" y="108" fill="#e2e8f0" font-size="10.5">&bull; Fresh 256b DEK + Epoch</text>
+            <text x="26" y="126" fill="#e2e8f0" font-size="10.5">&bull; 1 MiB AES-256-GCM</text>
+            <text x="26" y="144" fill="#e2e8f0" font-size="10.5">&bull; HPKE wrap readers</text>
+            <text x="26" y="162" fill="#a7f3d0" font-size="10">&bull; Pack RRDSPKG1 frame</text>
+            <text x="26" y="180" fill="#94a3b8" font-size="9.5">Plaintext stays local</text>
+
+            <rect x="234" y="24" width="194" height="172" rx="12" fill="#152344" stroke="#38bdf8" stroke-width="2" />
+            <text x="331" y="48" text-anchor="middle" fill="#38bdf8" font-family="monospace" font-size="11" font-weight="700">2. STAGE &amp; PIN</text>
+            <text x="246" y="72" fill="#e2e8f0" font-size="10.5">&bull; POST /v1/blobs/content</text>
+            <text x="246" y="90" fill="#e2e8f0" font-size="10.5">&bull; POST /v1/blobs/envelopes</text>
+            <text x="246" y="108" fill="#bae6fd" font-size="10.5">&bull; Besu ACL pre-check</text>
+            <text x="246" y="126" fill="#e2e8f0" font-size="10.5">&bull; Reject raw plaintext</text>
+            <text x="246" y="144" fill="#fbbf24" font-size="10.5">&bull; Cluster pin quorum</text>
+            <text x="246" y="162" fill="#fbbf24" font-size="10">&bull; Wait MIN_PIN_REPLICAS</text>
+            <text x="246" y="180" fill="#94a3b8" font-size="9.5">Track in gateway_orphan_blobs</text>
+
+            <rect x="454" y="24" width="194" height="172" rx="12" fill="#1a2146" stroke="#818cf8" stroke-width="2" />
+            <text x="551" y="48" text-anchor="middle" fill="#a5b4fc" font-family="monospace" font-size="11" font-weight="700">3. SIGN &amp; VALIDATE</text>
+            <text x="466" y="72" fill="#e2e8f0" font-size="10.5">&bull; Sign VersionAppend</text>
+            <text x="466" y="90" fill="#e2e8f0" font-size="10.5">&bull; POST /v1/files or</text>
+            <text x="466" y="106" fill="#e2e8f0" font-size="10.5">  /files/{id}/versions</text>
+            <text x="466" y="126" fill="#c7d2fe" font-size="10.5">&bull; Verify Write ACL + Head</text>
+            <text x="466" y="144" fill="#c7d2fe" font-size="10.5">&bull; Re-verify pin quorum</text>
+            <text x="466" y="162" fill="#c7d2fe" font-size="10">&bull; Validate staged envelope</text>
+            <text x="466" y="180" fill="#94a3b8" font-size="9.5">409 stale_head on conflict</text>
+
+            <rect x="674" y="24" width="194" height="172" rx="12" fill="#231c42" stroke="#c084fc" stroke-width="2" />
+            <text x="771" y="48" text-anchor="middle" fill="#c084fc" font-family="monospace" font-size="11" font-weight="700">4. TWO-PHASE RELAY</text>
+            <text x="686" y="72" fill="#e2e8f0" font-size="10.5">&bull; submit_transaction()</text>
+            <text x="686" y="90" fill="#e9d5ff" font-size="10.5">&bull; Persist pending tx to</text>
+            <text x="686" y="106" fill="#e9d5ff" font-size="10.5">  PostgreSQL IMMEDIATELY</text>
+            <text x="686" y="126" fill="#e2e8f0" font-size="10.5">&bull; wait_for_confirmation()</text>
+            <text x="686" y="144" fill="#34d399" font-size="10.5">&bull; Besu QBFT block commit</text>
+            <text x="686" y="162" fill="#e2e8f0" font-size="10">&bull; Mark blobs referenced</text>
+            <text x="686" y="180" fill="#94a3b8" font-size="9.5">Survives crashes &amp; timeouts</text>
+
+            <rect x="894" y="24" width="192" height="172" rx="12" fill="#17243f" stroke="#34d399" stroke-width="2" />
+            <text x="990" y="48" text-anchor="middle" fill="#34d399" font-family="monospace" font-size="11" font-weight="700">5. AUDIT &amp; INDEX</text>
+            <text x="906" y="72" fill="#e2e8f0" font-size="10.5">&bull; Commit audit record</text>
+            <text x="906" y="90" fill="#e2e8f0" font-size="10.5">&bull; Return tx + block</text>
+            <text x="906" y="108" fill="#bae6fd" font-size="10.5">&bull; Indexer polls Besu logs</text>
+            <text x="906" y="126" fill="#bae6fd" font-size="10.5">&bull; Projects FileCreated /</text>
+            <text x="906" y="142" fill="#bae6fd" font-size="10.5">  VersionAppended</text>
+            <text x="906" y="162" fill="#a7f3d0" font-size="10">&bull; GET /v1/transactions</text>
+            <text x="906" y="180" fill="#94a3b8" font-size="9.5">Reconciles across restarts</text>
+
+            <line x1="208" y1="110" x2="230" y2="110" stroke="#38bdf8" stroke-width="2.2" marker-end="url(#arrW1)" />
+            <line x1="428" y1="110" x2="450" y2="110" stroke="#38bdf8" stroke-width="2.2" marker-end="url(#arrW1)" />
+            <line x1="648" y1="110" x2="670" y2="110" stroke="#38bdf8" stroke-width="2.2" marker-end="url(#arrW1)" />
+            <line x1="868" y1="110" x2="890" y2="110" stroke="#38bdf8" stroke-width="2.2" marker-end="url(#arrW1)" />
+          </svg>
+        </div>
+        <div class="grid-2">
+          <div class="card accent-amber">
+            <h3>Failure &amp; Orphan Handling</h3>
+            <p>If Besu reverts or times out after pinning, <code>UploadService</code> returns <code>OrphanedUpload</code> (never claiming commit). Staged/reverted CIDs remain protected while any tx is <code>pending</code>; <code>OrphanBlobCleaner</code> unpins expired orphans only after verifying zero references in pending txs, PostgreSQL projections, and live Besu state.</p>
+          </div>
+          <div class="card accent-blue">
+            <h3>Optimistic Concurrency &amp; Nonce Safety</h3>
+            <p>Two concurrent writers starting from the same head: first accepted append wins; second receives <code>409 stale_head</code> and must reconcile. <code>eth_sendRawTransaction</code> is strictly non-retrying; idempotent RPCs &amp; IPFS calls use bounded exponential backoff (max 3 attempts).</p>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>services/gateway/src/routes/{blobs,writes}.rs &bull; crates/chain_adapter/src/relayer.rs</span>
+        <span>09 / 14</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 10: WORKFLOW 2 — AUTHORIZED DOWNLOAD & HISTORICAL ACCESS -->
+    <section class="slide" data-notes="Highlight two key invariants: (1) Routine downloads submit ZERO blockchain transactions, reading pinned Besu state via eth_call; (2) Historical versions (< current head) require an explicit version-scoped Safe grant and are auto-invalidated on Read revocation.">
+      <div class="slide-header">
+        <div>
+          <div class="eyebrow">09 &bull; Core Workflow 2</div>
+          <h2>Zero-Write Authorized Download &amp; Historical Access Model</h2>
+        </div>
+        <span class="slide-tag">cli download &bull; 0 Chain Txs</span>
+      </div>
+      <div class="slide-body">
+        <div class="grid-split">
+          <div class="card accent-blue">
+            <h3>End-to-End Download Pipeline</h3>
+            <ul>
+              <li><strong>1. Signed <code>AccessLookup</code>:</strong> CLI signs EIP-712 <code>(memberId, fileId, version, encryptionKeyVersion, nonce, deadline)</code> &rarr; <code>POST /v1/files/{id}/versions/{v}/access</code>.</li>
+              <li><strong>2. Authoritative Besu <code>eth_call</code> (1 pinned block <code>B</code>):</strong> Gateway verifies active member, exact key version, file Read ACL, active file head, and if <code>v &lt; head</code> verifies <code>hasHistoricalReadAccess(member, file, v)</code>.</li>
+              <li><strong>3. Atomic Nonce + Fail-Closed Audit:</strong> consumes one-time nonce in <code>gateway_used_access_nonces</code> and commits audit row <em>before</em> returning <code>manifestHash</code>, <code>contentCid</code>, <code>envelopeSetCid</code>, and <code>epochId</code>.</li>
+              <li><strong>4. Bounded Ciphertext &amp; Envelope Retrieval:</strong> <code>GET .../content</code> (<code>PermittedReader</code> semaphore, CARv1, <code>no-store</code>) and <code>GET .../envelope</code> repeat finalized ACL checks and audit commits.</li>
+              <li><strong>5. Pre-Unwrap Integrity &amp; Decryption:</strong> Client verifies CARv1 SHA-256 block digests, canonical <code>manifestHash</code>, and every chunk CID <strong>before</strong> calling <code>custody.unwrap_dek</code> &rarr; decrypts AES-256-GCM into <code>Zeroizing</code> buffer &rarr; atomic <code>0600</code> temp + <code>fsync</code> + <code>rename</code>.</li>
+            </ul>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:12px;">
+            <div class="card accent-amber">
+              <h3>Head vs. Historical Version Access</h3>
+              <ul>
+                <li><strong>File-level Read ACL:</strong> covers <strong>current head</strong> and future versions while active.</li>
+                <li><strong>Historical version (<code>v &lt; head</code>):</strong> denied by default! Requires explicit <code>AccessGovernance.setHistoricalReadAccess(fileId, v, member, true, proposalId)</code> via <code>READ_ACL_POLICY</code> Safe.</li>
+                <li><strong>Revocation Epochs:</strong> revoking Read increments <code>readPermissionEpochs[file][member]</code>, automatically invalidating <em>all</em> prior historical grants even if Read is later re-granted.</li>
+              </ul>
+            </div>
+            <div class="card accent-green">
+              <h3>Three Independent Decryption Gates</h3>
+              <p>Decrypting <code>Vk</code> requires <strong>all three</strong> simultaneously: (1) Active member + Besu ACL (+ historical grant if non-head), (2) Durable PostgreSQL audit commit, and (3) Matching HPKE envelope in <code>KeyEnvelopeSet</code> bound to caller's <code>(memberId, encryptionKeyVersion)</code>.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>docs/architecture/historical-access.md &bull; services/gateway/src/routes/reads.rs &bull; crates/application/src/download.rs</span>
+        <span>10 / 14</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 11: WORKFLOW 3 — DECOUPLED FILE SHARING & REVOCATION -->
+    <section class="slide" data-notes="Highlight the live E2E proof from Stage 8: even if Alice publishes a revision-2 envelope containing Bob's HPKE wrapper before Safe approval, Bob is STILL denied download until 2-of-3 organizationSafe grants Read ACL on-chain.">
+      <div class="slide-header">
+        <div>
+          <div class="eyebrow">10 &bull; Core Workflow 3</div>
+          <h2>Zero-Re-Encryption Sharing &amp; Forward Revocation</h2>
+        </div>
+        <span class="slide-tag">cli share &bull; Safe 2-of-3 ACL</span>
+      </div>
+      <div class="slide-body">
+        <div class="grid-2">
+          <div class="card accent-indigo">
+            <h3>Strict Separation: Governance vs. Cryptography</h3>
+            <ul>
+              <li><strong>Plane A &mdash; Governance (<code>2-of-3</code> <code>organizationSafe</code>):</strong> executes <code>AccessGovernance.setFilePermission(fileId, bob, Read, true, proposalId)</code> (plus <code>setHistoricalReadAccess</code> if sharing an older version). Only the Safe can mutate ACLs.</li>
+              <li><strong>Plane B &mdash; Cryptographic Wrapping (Member-Signed <code>cli share</code>):</strong>
+                <ol style="padding-left:18px; margin-top:4px; display:flex; flex-direction:column; gap:4px;">
+                  <li>Authorized reader Alice downloads &amp; unwraps version <code>V</code>'s DEK locally.</li>
+                  <li>Fetches Bob's contract-backed active X25519 key (<code>GET /v1/identities/{bob}</code>).</li>
+                  <li>Wraps DEK for Bob via HPKE, pins new canonical <code>KeyEnvelopeSet</code> at <code>revision + 1</code> (<strong>ciphertext <code>contentCid</code> untouched!</strong>).</li>
+                  <li>Signs EIP-712 <code>EnvelopeSetUpdate</code>; gateway relays <code>AccessGovernance.updateEnvelopeSet</code> without elevated contract role.</li>
+                </ol>
+              </li>
+            </ul>
+          </div>
+          <div class="card accent-red">
+            <h3>Revocation &amp; Forward Cryptographic Isolation</h3>
+            <ul>
+              <li><strong>Step 1 &mdash; Safe Revocation:</strong> <code>2-of-3</code> <code>organizationSafe</code> executes <code>setFilePermission(fileId, bob, Read, false, proposalId)</code> (or <code>Write</code> independently).</li>
+              <li><strong>Step 2 &mdash; Immediate Effect:</strong> Besu <code>canReadVersion</code> immediately returns <code>false</code>, <code>readPermissionEpochs</code> invalidates all historical grants for Bob on that file, and gateway denies all future lookups/downloads.</li>
+              <li><strong>Step 3 &mdash; Forward Secrecy:</strong> Next version (<code>cli modify</code>) generates a brand-new 256-bit DEK and excludes Bob from its envelope set.</li>
+              <li><strong>Verified Separation Proof:</strong> Live E2E confirmed (a) unauthorized Bob cannot call <code>cli share</code>, (b) Alice's relayed envelope update alone does <em>not</em> grant Bob Read ACL, and (c) Safe grant unlocks byte-for-byte decryption.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="callout ok">
+          <strong>Efficiency Benefit:</strong> Sharing a 500 MiB encrypted file with a new colleague uploads only a ~1 KiB immutable <code>KeyEnvelopeSet</code> JSON (<code>revision + 1</code>) and submits one <code>&lt; 250k</code> gas pointer update &mdash; zero ciphertext re-encryption or re-pinning.
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>docs/adr/governance-authority-and-timelock.md &bull; crates/application/src/share.rs</span>
+        <span>11 / 14</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 12: WORKFLOW 4 — RANSOMWARE CONTAINMENT & APPEND-ONLY RECOVERY -->
+    <section class="slide" data-notes="Walk through the linear immutable version chain V1 -> V2 (ransomware) -> V3 (restored head). Emphasize forensic preservation: V2 is never erased, and V3 is audited distinctly as file.version_restore with restoredFromVersion=1.">
+      <div class="slide-header">
+        <div>
+          <div class="eyebrow">11 &bull; Core Workflow 4</div>
+          <h2>Ransomware Containment &amp; Append-Only Recovery</h2>
+        </div>
+        <span class="slide-tag">cli restore &bull; Runbook</span>
+      </div>
+      <div class="slide-body">
+        <div class="diagram-box">
+          <svg viewBox="0 0 1100 185" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <marker id="arrRec" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8" />
+              </marker>
+              <marker id="arrRecG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399" />
+              </marker>
+            </defs>
+
+            <!-- V1 -->
+            <rect x="20" y="26" width="290" height="128" rx="12" fill="#132d2b" stroke="#34d399" stroke-width="2" />
+            <text x="165" y="50" text-anchor="middle" fill="#34d399" font-family="monospace" font-size="12" font-weight="700">V1 (CLEAN ORIGINAL)</text>
+            <text x="36" y="74" fill="#e2e8f0" font-size="11">parentHash: 0x0000...0000</text>
+            <text x="36" y="94" fill="#cbd5e1" font-size="11">DEK_1 &bull; Epoch_1 &bull; CID_1</text>
+            <text x="36" y="114" fill="#a7f3d0" font-size="10.5">Pinned on 2+ Cluster peers</text>
+            <text x="36" y="134" fill="#fbbf24" font-size="10">Historical Read required once V2 lands</text>
+
+            <!-- V2 -->
+            <rect x="395" y="26" width="305" height="128" rx="12" fill="#341926" stroke="#f87171" stroke-width="2" />
+            <text x="547" y="50" text-anchor="middle" fill="#fca5a5" font-family="monospace" font-size="12" font-weight="700">V2 (RANSOMWARE CORRUPTED)</text>
+            <text x="411" y="74" fill="#fecaca" font-size="11">parentHash: V1.manifestHash</text>
+            <text x="411" y="94" fill="#cbd5e1" font-size="11">DEK_2 &bull; Epoch_2 &bull; CID_2</text>
+            <text x="411" y="114" fill="#fca5a5" font-size="10.5">Compromised writer uploaded garbage</text>
+            <text x="411" y="134" fill="#94a3b8" font-size="10">Preserved permanently for forensic audit</text>
+
+            <!-- V3 -->
+            <rect x="785" y="26" width="295" height="128" rx="12" fill="#142847" stroke="#38bdf8" stroke-width="2.4" />
+            <text x="932" y="50" text-anchor="middle" fill="#38bdf8" font-family="monospace" font-size="12" font-weight="700">V3 (RESTORED HEAD)</text>
+            <text x="801" y="74" fill="#bae6fd" font-size="11">parentHash: V2.manifestHash</text>
+            <text x="801" y="94" fill="#34d399" font-size="11">FRESH DEK_3 &bull; Epoch_3 (No attacker)</text>
+            <text x="801" y="114" fill="#e2e8f0" font-size="10.5">Plaintext == V1 byte-for-byte</text>
+            <text x="801" y="134" fill="#c084fc" font-size="10">Audit: file.version_restore (from V1)</text>
+
+            <line x1="310" y1="90" x2="391" y2="90" stroke="#94a3b8" stroke-width="2.2" marker-end="url(#arrRec)" />
+            <line x1="700" y1="90" x2="781" y2="90" stroke="#94a3b8" stroke-width="2.2" marker-end="url(#arrRec)" />
+            <path d="M 165 154 C 350 184, 740 184, 932 156" fill="none" stroke="#34d399" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrRecG)" />
+            <text x="548" y="176" text-anchor="middle" fill="#34d399" font-family="monospace" font-size="10">cli restore &lt;fileId&gt; 1 (re-encrypted under fresh DEK_3)</text>
+          </svg>
+        </div>
+        <div class="grid-3">
+          <div class="card accent-red">
+            <h3>1. Immediate Containment</h3>
+            <p><code>2-of-3</code> <code>emergencySafe</code> calls <code>emergencySuspendMember</code> (blocks login, reads, and writes immediately; cannot reinstate). Reinstatement requires 24h timelocked <code>consortiumSafe</code>.</p>
+          </div>
+          <div class="card accent-amber">
+            <h3>2. Governed Historical Read</h3>
+            <p>Responder reviews immutable history on a clean host, selects <code>V1</code>, and <code>organizationSafe</code> grants explicit <code>setHistoricalReadAccess(fileId, 1, responder, true)</code>.</p>
+          </div>
+          <div class="card accent-green">
+            <h3>3. Append-Only Restore</h3>
+            <p><code>cli restore &lt;fileId&gt; 1</code> decrypts &amp; verifies <code>V1</code>, encrypts under fresh <code>DEK_3</code> excluding compromised members, appends <code>V3</code> (<code>restoredFromVersion=1</code>), and logs <code>file.version_restore</code>.</p>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>docs/architecture/recovery-and-revocation.md &bull; docs/runbooks/ransomware-recovery.md</span>
+        <span>12 / 14</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 13: INDEXER PROJECTIONS & OPERATIONAL RESILIENCE -->
+    <section class="slide" data-notes="Explain why the indexer is strictly non-authoritative, how logical folders work end-to-end, and the operational resilience features added to meet §10.4.7 and §15.4.">
+      <div class="slide-header">
+        <div>
+          <div class="eyebrow">12 &bull; Discovery, Indexing &amp; Reliability</div>
+          <h2>Rebuildable Indexer, Folder Hierarchy &amp; Resilience Controls</h2>
+        </div>
+        <span class="slide-tag">§10.4.7 &amp; §15.4 Verified</span>
+      </div>
+      <div class="slide-body">
+        <div class="grid-2">
+          <div class="card accent-purple">
+            <h3>Finalized-Block Event Indexer (<code>services/indexer</code>)</h3>
+            <ul>
+              <li><strong>Scope:</strong> decodes all 32 events across <code>FileRegistry</code>, <code>AccessGovernance</code>, and <code>RrdsTimelockController</code> into raw immutable <code>indexed_contract_events</code> + 9 SQL projection tables.</li>
+              <li><strong>Informational Only:</strong> <code>GET /v1/files</code> returns <code>"authoritative": false</code> alongside <code>finalizedBlock</code> and <code>indexedBlock</code> cursors; never authorizes reads or writes.</li>
+              <li><strong>Logical Folder Hierarchy:</strong> <code>2-of-3</code> <code>organizationSafe</code> creates/renames nested folders (<code>FileRegistry.createFolder</code>); users upload via <code>cli upload --folder &lt;id&gt;</code> and browse via <code>cli ls --folder &lt;id&gt;</code>.</li>
+              <li><strong>Deterministic Recovery:</strong> <code>--rebuild-projections</code> rebuilds all tables atomically from persisted logs; <code>--reindex-from-chain</code> replays cleanly from <code>INDEXER_START_BLOCK</code>.</li>
+            </ul>
+          </div>
+          <div class="card accent-blue">
+            <h3>Operational Resilience &amp; Production Guards</h3>
+            <ul>
+              <li><strong>Bounded Retries &amp; Timeouts (&sect;10.4.7):</strong> <code>BesuClient</code> retries allowlisted idempotent RPCs (max 3, backoff) while <em>never</em> blindly retrying <code>eth_sendRawTransaction</code>. <code>IpfsClusterStore</code> applies bounded retries + multi-peer failover across Kubo &amp; Cluster.</li>
+              <li><strong>Crash-Safe Tx Reconciliation:</strong> gateway persists <code>pending</code> rows in <code>gateway_relayed_transactions</code> <em>before</em> confirmation polling; <code>PendingTransactionReconciler</code> resolves lingering pending txs on startup and periodically.</li>
+              <li><strong>Safe Maintenance Workers:</strong> <code>OrphanBlobCleaner</code> protects <code>pending</code>-tx blobs and verifies zero projection + on-chain references before <code>DELETE /pins/{cid}</code>; <code>StorageHealthMonitor</code> continuously probes Kubo &amp; Cluster peers.</li>
+              <li><strong><code>RRDS_ENV=production</code> Guards:</strong> unconditionally refuses dev custody/relayer keys, placeholder DB passwords, and non-HTTPS endpoints across <code>cli</code>, <code>gateway</code>, and <code>indexer</code>.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="callout">
+          <strong>Clean Database Lifecycle:</strong> Standalone <code>rrds-migrate run</code> (as <code>rrfs_migrator</code>) applies SQLx migrations <code>0001</code>&ndash;<code>0007</code>; <code>infra/postgres/init-roles.sql</code> enforces least-privilege RBAC; runtime services start with <code>DATABASE_MIGRATION_MODE=verify</code> (zero DDL privileges).
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>services/indexer/src/main.rs &bull; services/gateway/src/maintenance.rs &bull; crates/metadata_store/src/bin/rrds-migrate.rs</span>
+        <span>13 / 14</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 14: VERIFICATION SCOREBOARD, KEY ADRs & POST-MVP ROADMAP -->
+    <section class="slide" data-notes="Close with concrete proof of the working MVP: every offline, contract, live infra, and zero-mock full-stack E2E suite passing, plus transparent post-MVP roadmap items.">
+      <div class="slide-header">
+        <div>
+          <div class="eyebrow">13 &bull; Verification Proof &amp; Roadmap</div>
+          <h2>MVP Verification Evidence, Accepted ADRs &amp; Next Phase</h2>
+        </div>
+        <span class="slide-tag">MVP Complete</span>
+      </div>
+      <div class="slide-body">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:26%">Verification Suite</th>
+              <th style="width:52%">What Was Verified (Good + Bad Cases)</th>
+              <th style="width:22%">Verified Result</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Zero-Mock Full-Stack Live E2E</strong><br><code>verify-full-stack-e2e.mjs</code></td>
+              <td>Real <code>cli</code> &rarr; real <code>gateway</code> (<code>rrfs_gateway</code>) &rarr; live 4-validator Besu QBFT + <code>2-of-3</code> Safe v1.4.1 + live 2-peer Kubo/Cluster + PostgreSQL <code>18.6</code> &rarr; real <code>indexer</code> (<code>rrfs_indexer</code>): login challenge replay &amp; multi-budget <code>429</code> rate limits, 1.15 MiB multi-chunk upload, ciphertext opacity, nested folders, historical fail-closed + restore V3, decoupled envelope-update vs. Safe ACL separation, Bob decrypt/revoke/write-denial, audit chain, rebuild.</td>
+              <td><span class="pill green">10 / 10 Stages PASS</span></td>
+            </tr>
+            <tr>
+              <td><strong>Live Rust Integration Suite</strong></td>
+              <td>4-role PostgreSQL RBAC &amp; triggers, zero-mock live Postgres+Besu login challenge &amp; rate-limit <code>429</code> test, live Besu revert vs pruned-state classification, live Besu governance/timelock indexing, 8-way concurrency, dual-node Cluster failover, and live CLI&rarr;Gateway&rarr;Cluster E2E + live <code>OrphanBlobCleaner</code> unpin.</td>
+              <td><span class="pill green">18 / 18 PASS</span></td>
+            </tr>
+            <tr>
+              <td><strong>Rust Workspace Offline &amp; Lint</strong></td>
+              <td>Crypto/HPKE/EIP-712/CARv1 vectors, bounded retries, pre-confirm pending tx persistence, <code>RRDS_ENV=production</code> guards, Clippy <code>-D warnings</code>, crate boundary CI checks.</td>
+              <td><span class="pill green">152 / 152 PASS</span></td>
+            </tr>
+            <tr>
+              <td><strong>Solidity &amp; Hardhat Safe Suite</strong></td>
+              <td><code>AccessGovernance</code> (relayed envelope updates), <code>FileRegistry</code>, <code>RrdsTimelockController</code>, real Safe v1.4.1 <code>2-of-3</code> (<code>GS020</code>/<code>GS026</code>), nested folders, EIP-712 cross-vectors, &sect;7.9 gas bounds.</td>
+              <td><span class="pill green">37 / 37 PASS</span></td>
+            </tr>
+          </tbody>
+        </table>
+
+        <div class="grid-3">
+          <div class="card accent-blue">
+            <h3>Key Accepted ADRs</h3>
+            <p>1 MiB UnixFS profile &bull; Safe v1.4.1 + 24h Timelock + Relayed Envelope Updates &bull; Lightweight <code>chain_adapter</code> &bull; Version-scoped historical Read &bull; EIP-712 schemas &bull; Envelope limit 1,024.</p>
+          </div>
+          <div class="card accent-green">
+            <h3>Reproducible Demo &amp; Packaging</h3>
+            <p>Step-by-step maintainer walkthrough in <code>demo.md</code>, scripted local demo, multi-stage <code>Dockerfile</code>, and per-host production Compose templates in <code>infra/compose/</code>.</p>
+          </div>
+          <div class="card accent-amber">
+            <h3>Post-MVP Roadmap (&sect;17)</h3>
+            <p>Hardware HSM / PKCS#11 custody &amp; relayer adapters &bull; Optional endpoint ClamAV / entropy scanner &bull; Multi-org production TLS/VPN deployment &bull; Desktop GUI over <code>crates/application</code>.</p>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>progress_report.md &bull; demo.md &bull; docs/operations/consortium-policies.md</span>
+        <span>14 / 14</span>
+      </div>
+    </section>
+  </main>
+
+  <aside id="notes-drawer" class="notes-drawer" aria-live="polite">
+    <h4>Presenter Notes</h4>
+    <p id="notes-text"></p>
+  </aside>
+
+  <div class="progress-track">
+    <div id="progress-fill" class="progress-fill"></div>
+  </div>
+
+  <script src="deck.js"></script>
+</body>
+</html>

@@ -5,7 +5,7 @@ This guide walks a maintainer step-by-step through demonstrating the complete
 infrastructure bring-up through QBFT node/block validation, audited Safe v1.4.1
 (`2-of-3`) governance and 24-hour timelock activation, least-privilege indexer
 and gateway startup, encrypted file upload/download, append-only ransomware
-recovery, Safe-governed ACL changes, Option B file sharing, revocation, and
+recovery, Safe-governed ACL changes, relayed envelope-set sharing, revocation, and
 both on-chain and off-chain auditing.
 
 Every command in this guide matches the current implemented architecture (Rust
@@ -213,13 +213,13 @@ Verify that:
 - Validators do not expose public JSON-RPC ports; only `rpcnode` serves
   `127.0.0.1:8545`.
 
-### 3.2 Deploy Audited Safe v1.4.1 (`2-of-3`) Governance & Option B Contracts
+### 3.2 Deploy Audited Safe v1.4.1 (`2-of-3`) Governance & Core Contracts
 
 `contracts/scripts/besu-bootstrap.mjs` deploys real audited
 `@safe-global/safe-contracts@1.4.1` (`Safe` singleton, `SafeProxyFactory`,
 `CompatibilityFallbackHandler`), three independent `2-of-3` Safe proxies
 (`consortiumSafe`, `emergencySafe`, `organizationSafe`),
-`RrdsTimelockController` (`minDelay = 86,400s`), `AccessGovernance` (Option B),
+`RrdsTimelockController` (`minDelay = 86,400s`), `AccessGovernance`,
 and `FileRegistry`, storing local dev keys exclusively in git-ignored
 `contracts/secrets/besu-dev-accounts.json` (`0600`):
 
@@ -505,27 +505,31 @@ What to highlight:
 
 ---
 
-## 6. ACL Changes, Option B File Sharing, & Revocation
+## 6. ACL Changes, Relayed Envelope Sharing, & Revocation
 
 This section demonstrates **separation of governance from cryptography**:
 - Only the file's `READ_ACL_POLICY` Safe (`2-of-3` `organizationSafe`) can
   grant or revoke Read permissions on-chain.
 - An authorized member (Alice) can then share cryptographic access to an
-  existing version with an already-authorized recipient (Bob) via **Option B**
+  existing version with an already-authorized recipient (Bob) via a
+  member-signed relayed envelope-set update
   (`POST /v1/files/{fileId}/versions/{version}/envelopes`) **without**
   re-encrypting the ciphertext and **without** being able to grant ACLs.
 
 Assume Bob is enrolled under the demo organization with `BOB_MEMBER_ID` (from
 Section 3.3).
 
-### 6.1 Negative Check — Sharing Without an On-Chain Read ACL Fails Closed
+### 6.1 Negative Check — Unauthorized Actor Cannot Share or Download Before Safe Read ACL
 
-Before `organizationSafe` grants Read ACL to Bob, attempting to share fails on
-the gateway / smart contract:
+Before `organizationSafe` grants Read ACL to Bob, Bob can neither update the
+envelope set nor download V3 (and even if an existing reader updates the
+envelope set early, Bob remains denied download until `organizationSafe` grants
+on-chain Read ACL):
 
 ```shell
-# Expected to fail closed (recipient lacks on-chain Read authorization)
-./target/debug/cli share "$FILE_ID" 3 "$BOB_MEMBER_ID" || echo "Confirmed fail-closed without ACL"
+# Expected to fail closed (unauthorized member lacks on-chain Read ACL)
+RRDS_SESSION_FILE=/tmp/bob.session ./target/debug/cli download "$FILE_ID" 3 /tmp/bob-denied.bin \
+  || echo "Confirmed fail-closed without Safe Read ACL"
 ```
 
 ### 6.2 Safe-Governed Read ACL Grant (`2-of-3` `organizationSafe`)
@@ -541,7 +545,7 @@ node contracts/scripts/besu-bootstrap.mjs grant-read "$FILE_ID" "$BOB_MEMBER_ID"
 older version `< currentVersion`, `organizationSafe` must additionally call
 `AccessGovernance.setHistoricalReadAccess(fileId, version, bobMemberId, true, proposalId)`.)*
 
-### 6.3 Option B Member-Signed Envelope Update (`cli share`)
+### 6.3 Member-Signed Relayed Envelope Update (`cli share`)
 
 Alice now adds an HPKE key envelope for Bob to head version V3:
 
@@ -685,7 +689,7 @@ You should see the complete lifecycle in finalized block order:
 - **Identity & Key Custody:** `MemberRegistered`, `MemberKeyRegistered`
 - **File & Version Lifecycle:** `FilePolicyRegistered`, `FileCreated`,
   `VersionAppended`, `CurrentHeadAdvanced`, `EnvelopeSetInitialized`
-- **ACL & Option B Sharing Audit:** `ReadAccessGranted`,
+- **ACL & Envelope Sharing Audit:** `ReadAccessGranted`,
   `HistoricalReadAccessGranted`, `EnvelopeSetUpdated`, `ReadAccessRevoked`
 
 ### 7.3 Deterministic Projection Rebuild & Live On-Chain Verification
@@ -709,20 +713,30 @@ node contracts/scripts/besu-bootstrap.mjs status
 
 ## 8. Scripted & Automated Cross-Domain Verification Proofs
 
-For repeatable demonstrations or CI/maintainer sign-off, RRDS includes four
+For repeatable demonstrations or CI/maintainer sign-off, RRDS includes five
 automated suites covering the full stack:
 
-1. **Scripted local CLI walkthrough** (health, identity, login, upload V1, `ls`,
+1. **Zero-mock full-stack live E2E verification** (spawns real `indexer` as
+   `rrfs_indexer` and real `gateway` as `rrfs_gateway` against live 4-validator
+   Besu QBFT + `2-of-3` Safe v1.4.1 + live 2-peer Kubo/IPFS Cluster +
+   PostgreSQL `18.6` `rrfs_indexer_test`, exercising all 10 stages of good &
+   bad cases from `target/debug/cli`):
+
+   ```shell
+   node contracts/scripts/verify-full-stack-e2e.mjs
+   ```
+
+2. **Scripted local CLI walkthrough** (health, identity, login, upload V1, `ls`,
    `history`, download & `cmp` V1, corrupted V2, audit trail):
 
    ```shell
    sh scripts/demo-local.sh
    ```
 
-2. **Cross-domain live E2E test** (spawns the real `target/debug/cli` binary
+3. **Cross-domain live E2E test** (spawns the real `target/debug/cli` binary
    against a real Axum `services/gateway` server wired to the live 2-peer Kubo
    + IPFS Cluster swarm — covering 1.15 MiB multi-chunk upload, 2-peer pin
-   quorum, download, V2 modify, historical-read fail-closed check + Option B
+   quorum, download, V2 modify, historical-read fail-closed check + relayed
    `cli share` + Bob download, append-only `cli restore` V1→V3 +
    `file.version_restore` audit, plaintext/read-only/`MIN_PIN_REPLICAS=5`
    negative cases, live `OrphanBlobCleaner` `DELETE /pins/{cid}`, and
@@ -735,14 +749,14 @@ automated suites covering the full stack:
      --locked --offline -- --ignored --nocapture
    ```
 
-3. **Smart contract, audited Safe v1.4.1 (`2-of-3`), Option B, & gas-bound suite**
+4. **Smart contract, audited Safe v1.4.1 (`2-of-3`), & gas-bound suite**
    (37 Solidity + Node.js tests including `SafeGovernance.ts` and `GasBounds.ts`):
 
    ```shell
    pnpm --dir contracts exec hardhat test
    ```
 
-4. **Live PostgreSQL `18.6` (`0001`–`0007` + 4-role RBAC) & live Besu QBFT tests**
+5. **Live PostgreSQL `18.6` (`0001`–`0007` + 4-role RBAC) & live Besu QBFT tests**
    (never target `rrfs_dev` for test runs; use a dedicated test database such as
    `rrfs_indexer_test`):
 

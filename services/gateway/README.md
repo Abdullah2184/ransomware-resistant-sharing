@@ -53,10 +53,11 @@ private keys.
   (`409 stale_head`), optional `restoredFromVersion` (audited as
   `file.version_restore`), EIP-712 signature, and pin quorum before relaying
   `FileRegistry.appendVersion` (`201` on commit).
-- `POST /v1/files/{fileId}/versions/{version}/envelopes` — Option B
-  non-authority envelope-set update: validates Read ACL, pointer continuity,
+- `POST /v1/files/{fileId}/versions/{version}/envelopes` — member-signed
+  relayed envelope-set update: validates active Read ACL, pointer continuity,
   EIP-712 `EnvelopeSetUpdate`, pin quorum, and canonical `KeyEnvelopeSet` at
-  `revision + 1` before relaying `AccessGovernance.updateEnvelopeSet` (`200`).
+  `revision + 1` before relaying `AccessGovernance.updateEnvelopeSet` (`200`,
+  never mutates ACLs).
 - `GET /v1/transactions/{txHash}` — authenticated reconciliation of relayed
   transactions persisted in `gateway_relayed_transactions` (survives timeouts
   and restarts; isolates cross-member lookups with `404`).
