@@ -1596,4 +1596,123 @@ mod tests {
         );
         assert_eq!(store.contents.lock().unwrap().len(), blobs_before);
     }
+
+    #[tokio::test]
+    async fn download_runs_advisory_post_decryption_scanner_without_blocking_open() {
+        struct FlaggingPostScanner;
+        impl ports::PostDecryptionScanner for FlaggingPostScanner {
+            fn scan_decrypted<'a>(
+                &'a self,
+                file_name: Option<&'a str>,
+                plaintext: &'a [u8],
+            ) -> PortFuture<'a, ports::PostDecryptionScanOutcome> {
+                let flagged = file_name.is_some_and(|n| n.ends_with(".ps1"))
+                    || plaintext.starts_with(b"X5O!P%@AP");
+                Box::pin(async move {
+                    if flagged {
+                        Ok(ports::PostDecryptionScanOutcome::Flagged {
+                            findings: vec!["suspicious_test_payload".to_owned()],
+                        })
+                    } else {
+                        Ok(ports::PostDecryptionScanOutcome::Clean)
+                    }
+                })
+            }
+        }
+
+        let alice_id = MemberId::from_bytes([0x61; 32]);
+        let alice = Arc::new(
+            DevelopmentKeyCustody::generate(
+                alice_id,
+                KeyVersion::new(1).unwrap(),
+                KeyVersion::new(1).unwrap(),
+            )
+            .unwrap(),
+        );
+        let alice_pub = alice.public_identity().await.unwrap();
+        let store = InMemoryBlobStore::with_peers(&["p1", "p2"]);
+        let ledger = InMemoryLedger::default();
+        ledger.register_member(PublicMemberIdentity {
+            member_id: alice_pub.member_id,
+            organization_id: OrganizationId::from_bytes([0x10; 32]),
+            signing_address: alice_pub.signing_address,
+            signing_key_version: alice_pub.signing_key_version,
+            encryption_key_version: alice_pub.encryption_key_version,
+            encryption_public_key: alice_pub
+                .encryption_public_key
+                .to_bytes()
+                .try_into()
+                .unwrap(),
+            status: MemberStatus::Active,
+            finalized_block: 1,
+        });
+        let clock = FixedClock(1_700_000_000);
+        let uploader = UploadService::new(
+            alice.clone(),
+            store.clone(),
+            ledger.clone(),
+            clock.clone(),
+            UploadConfig {
+                chain_id: 1337,
+                file_registry: EvmAddress::from_bytes([0x44; 20]),
+                min_pin_replicas: 2,
+                operation_ttl_seconds: 300,
+                chunk_size_bytes: crypto::DEFAULT_CHUNK_SIZE_BYTES,
+                max_file_bytes: 1024 * 1024,
+            },
+        );
+        let suspicious_bytes = b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-TEST";
+        let receipt = uploader
+            .create_file(
+                None,
+                "suspicious.txt".to_owned(),
+                FolderId::ROOT,
+                suspicious_bytes,
+                None,
+                &[],
+            )
+            .await
+            .unwrap();
+
+        let downloader = DownloadService::new(
+            alice,
+            store.clone(),
+            ledger,
+            clock,
+            DownloadConfig {
+                chain_id: 1337,
+                access_governance: EvmAddress::from_bytes([0x33; 20]),
+                operation_ttl_seconds: 300,
+            },
+        )
+        .with_post_decryption_scanner(Arc::new(FlaggingPostScanner));
+
+        let access = downloader
+            .authorize_version(receipt.file_id, VersionNumber::ONE)
+            .await
+            .unwrap();
+        let pkg = store
+            .contents
+            .lock()
+            .unwrap()
+            .get(&access.content_cid.to_string())
+            .unwrap()
+            .clone();
+        let decrypted = downloader
+            .decrypt_authorized_package_with_name(
+                access,
+                Some(receipt.manifest_hash),
+                &pkg,
+                Some("suspicious.txt"),
+            )
+            .await
+            .unwrap();
+        // Plaintext is still returned cleanly (opening is NOT disabled), while risk is flagged.
+        assert_eq!(decrypted.plaintext.as_slice(), suspicious_bytes);
+        assert!(decrypted.post_decryption_scan.is_flagged());
+        assert_eq!(
+            decrypted.post_decryption_scan.findings(),
+            &["suspicious_test_payload".to_owned()]
+        );
+    }
 }

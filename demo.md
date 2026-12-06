@@ -258,23 +258,24 @@ Confirm the following security invariants in `status` output:
 - `FILE_REGISTRY_ROLE live: true`
 - `demoOrg authority: <organizationSafe address>`
 
-### 3.3 Enroll Demo Members via `2-of-3` `organizationSafe`
+### 3.3 Enroll Demo Members (Alice & Bob) via `2-of-3` `organizationSafe`
 
-Enroll Alice (the default demo member) via `2-of-3` `organizationSafe` using an
-EIP-712 `MemberKeyProof` signed by Alice's keypair (saved to git-ignored
-`contracts/secrets/besu-dev-member.json`, mode `0600`):
+Enroll Alice (default) and Bob via `2-of-3` `organizationSafe` using each
+member's own EIP-712 `MemberKeyProof` (saved to git-ignored
+`contracts/secrets/besu-dev-member.json` and
+`contracts/secrets/besu-dev-member-bob.json`, mode `0600`):
 
 ```shell
 node contracts/scripts/besu-bootstrap.mjs register-member
+node contracts/scripts/besu-bootstrap.mjs register-member bob
 ```
 
-For the **multi-user file sharing and revocation** walkthrough in Section 6,
-enroll a second member (Bob) in the same organization via `2-of-3`
-`organizationSafe.execTransaction` using `execSafeTransaction` from
-[`contracts/scripts/safe-helpers.mjs`](contracts/scripts/safe-helpers.mjs)
-calling `AccessGovernance.registerMember(...)` with Bob's own EIP-712
-`MemberKeyProof` (storing Bob's dev keystore in a separate git-ignored `0600`
-file such as `contracts/secrets/besu-dev-member-bob.json`).
+Record Bob's `memberId` from the output (or load it cleanly in Section 6):
+
+```shell
+BOB_MEMBER_ID="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("contracts/secrets/besu-dev-member-bob.json","utf8")).memberId)')"
+echo "BOB_MEMBER_ID=$BOB_MEMBER_ID"
+```
 
 ---
 
@@ -469,25 +470,43 @@ What happened during download:
 - Gateway verified Alice's active membership, key status, and `AccessGovernance.canReadVersion(...)` directly against Besu `eth_call` at the finalized block.
 - CLI downloaded the envelope set and encrypted CARv1 package, verified every CID and the canonical `manifestHash`, unwrapped the DEK via HPKE, decrypted all chunks with AES-256-GCM, and atomically wrote `downloaded-v1.txt`.
 
-### 5.5 Simulate Ransomware Corruption (V2) & Append-Only Recovery (V3)
+### 5.5 Simulate Ransomware / Malware V2 (Advisory Post-Decryption Flag) & Append-Only Recovery (V3)
 
-Upload a corrupted V2 (simulating a compromised endpoint overwriting a file):
+Upload a corrupted V2 containing the harmless standard EICAR antivirus test
+vector (simulating a compromised endpoint overwriting a clean file with a
+suspicious payload):
 
 ```shell
-printf 'RANSOMWARE_ENCRYPTED_GARBAGE_V2\n' > "$DEMO_DIR/ledger-v2-corrupted.txt"
+printf 'RANSOMWARE_ENCRYPTED_GARBAGE_V2\nX5O!P%%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*\n' > "$DEMO_DIR/ledger-v2-corrupted.txt"
 ./target/debug/cli modify "$FILE_ID" "$DEMO_DIR/ledger-v2-corrupted.txt"
 ./target/debug/cli history "$FILE_ID"
 ```
 
-Now notice the **historical access invariant**: once V2 becomes head, V1 is a
-historical version (`1 < 2`). Attempting `./target/debug/cli restore "$FILE_ID" 1`
-or `./target/debug/cli download "$FILE_ID" 1 ...` fails closed with `403 unauthorized`
-until the file's `READ_ACL_POLICY` Safe (`organizationSafe`) grants explicit
-version-scoped historical read permission (`AccessGovernance.setHistoricalReadAccess(fileId, 1, aliceMemberId, true, proposalId)`).
+Demonstrate the **advisory post-decryption malware scanner**: downloading V2
+succeeds and saves the file (opening is **not** disabled), while flagging
+`scan=flagged` and printing a prominent warning notifying the user of the risk
+before they open it:
 
-After `organizationSafe` grants historical Read on V1 for Alice (see
-[`docs/architecture/historical-access.md`](docs/architecture/historical-access.md)),
-execute append-only recovery:
+```shell
+./target/debug/cli download "$FILE_ID" 2 "$DEMO_DIR/downloaded-v2-flagged.txt"
+```
+
+Now demonstrate the **historical access invariant**: once V2 becomes head, V1 is
+a historical version (`1 < 2`). Attempting `./target/debug/cli restore "$FILE_ID" 1`
+or `./target/debug/cli download "$FILE_ID" 1 ...` fails closed (`401 unauthorized`)
+until `2-of-3` `organizationSafe` grants explicit version-scoped historical Read
+access (`AccessGovernance.setHistoricalReadAccess`):
+
+```shell
+# Expected to fail closed before Safe historical Read grant
+./target/debug/cli restore "$FILE_ID" 1 || echo "Confirmed: historical V1 restore denied before Safe grant"
+
+# Grant version-scoped historical Read on V1 for Alice via 2-of-3 organizationSafe
+node contracts/scripts/besu-bootstrap.mjs grant-historical-read "$FILE_ID" 1 "$RRDS_DEV_MEMBER_ID" "demo-hist-v1"
+```
+
+Now execute append-only recovery and verify clean V3 matches V1 byte-for-byte
+(`scan=clean`):
 
 ```shell
 ./target/debug/cli restore "$FILE_ID" 1
@@ -521,14 +540,32 @@ Section 3.3).
 
 ### 6.1 Negative Check — Unauthorized Actor Cannot Share or Download Before Safe Read ACL
 
-Before `organizationSafe` grants Read ACL to Bob, Bob can neither update the
-envelope set nor download V3 (and even if an existing reader updates the
-envelope set early, Bob remains denied download until `organizationSafe` grants
-on-chain Read ACL):
+Open **Terminal 4 (Bob — Second User Endpoint)** and load Bob's dev keys +
+authenticate Bob via EIP-712 login:
 
 ```shell
-# Expected to fail closed (unauthorized member lacks on-chain Read ACL)
-RRDS_SESSION_FILE=/tmp/bob.session ./target/debug/cli download "$FILE_ID" 3 /tmp/bob-denied.bin \
+eval "$(node -e '
+const d = JSON.parse(require("fs").readFileSync("contracts/ignition/deployments/chain-1337/deployed_addresses.json","utf8"));
+const m = JSON.parse(require("fs").readFileSync("contracts/secrets/besu-dev-member-bob.json","utf8"));
+console.log(`export CONTRACT_ACCESS_GOVERNANCE_ADDRESS=${d["RrdsDeployment#AccessGovernance"]}`);
+console.log(`export CONTRACT_FILE_REGISTRY_ADDRESS=${d["RrdsDeployment#FileRegistry"]}`);
+console.log(`export RRDS_DEV_MEMBER_ID=${m.memberId}`);
+console.log(`export RRDS_DEV_SIGNING_KEY=${m.signingPrivateKey}`);
+console.log(`export RRDS_DEV_ENCRYPTION_SEED=${m.encryptionSeed}`);
+console.log(`export RRDS_DEV_SIGNING_KEY_VERSION=${m.signingKeyVersion}`);
+console.log(`export RRDS_DEV_ENCRYPTION_KEY_VERSION=${m.encryptionKeyVersion}`);
+')"
+export GATEWAY_URL=http://127.0.0.1:8080
+export GATEWAY_AUDIENCE=rrds-local
+export BESU_CHAIN_ID=1337
+export RRDS_ALLOW_UNSAFE_DEV_CUSTODY=true
+export RRDS_SESSION_FILE=/tmp/rrds-bob.session
+export FILE_ID="<paste FILE_ID from Terminal 3>"
+
+./target/debug/cli login --session-file "$RRDS_SESSION_FILE"
+
+# Expected to fail closed (Bob lacks on-chain Read ACL)
+./target/debug/cli download "$FILE_ID" 3 /tmp/bob-denied.bin \
   || echo "Confirmed fail-closed without Safe Read ACL"
 ```
 
@@ -559,14 +596,11 @@ Verify in `history` output that V3's `contentCid` is **unchanged**, while
 
 ### 6.4 Recipient Download & Verification (Bob)
 
-In a separate shell (or subshell) configured with Bob's `RRDS_DEV_*` keys and a
-separate session file (`/tmp/rrds-bob.session`):
+In **Terminal 4 (Bob)**, download and verify shared V3 byte-for-byte:
 
 ```shell
-export RRDS_SESSION_FILE=/tmp/rrds-bob.session
-./target/debug/cli login --session-file "$RRDS_SESSION_FILE"
-./target/debug/cli download "$FILE_ID" 3 "$DEMO_DIR/bob-v3.txt"
-cmp -s "$DEMO_DIR/ledger-v1.txt" "$DEMO_DIR/bob-v3.txt" && echo "Bob decrypted shared V3 byte-for-byte"
+./target/debug/cli download "$FILE_ID" 3 /tmp/bob-v3.txt
+cmp -s "$DEMO_DIR/ledger-v1.txt" /tmp/bob-v3.txt && echo "Bob decrypted shared V3 byte-for-byte"
 ```
 
 ### 6.5 Safe-Governed Read Revocation & Forward Key Isolation
@@ -579,8 +613,8 @@ node contracts/scripts/besu-bootstrap.mjs revoke-read "$FILE_ID" "$BOB_MEMBER_ID
 
 Verify revocation immediately:
 1. **Immediate gateway & contract denial:** Bob running
-   `./target/debug/cli download "$FILE_ID" 3 "$DEMO_DIR/bob-denied.txt"` now
-   fails closed (`403 unauthorized`) because `AccessGovernance.canReadVersion`
+   `./target/debug/cli download "$FILE_ID" 3 /tmp/bob-denied.txt` now
+   fails closed (`401 unauthorized`) because `AccessGovernance.canReadVersion`
    returns `false` (and automatically invalidates any prior historical-read
    grants for Bob on this file).
 2. **Forward cryptographic isolation:** Alice uploads V4 (`cli modify` without
@@ -621,7 +655,7 @@ appended as an `audit.query` event in the hash chain):
 ./target/debug/cli login --session-file /tmp/rrds-alice.session
 
 # Inspect recent events (file.create, file.version_append, file.version_restore,
-# file.envelope_update, file.access_lookup, auth.session_create, audit.query)
+# file.envelope_update, file.access, auth.session, audit.query)
 ./target/debug/cli audit --limit 20
 
 # Filter specifically for append-only recovery actions
@@ -657,7 +691,8 @@ Confirm:
   `gateway_audit_no_update_or_delete` trigger:
 
 ```shell
-docker compose --env-file .env -f infra/compose.yaml exec -T postgres \
+docker compose --env-file .env -f infra/compose.yaml exec -T \
+  -e PGPASSWORD="$RRFS_GATEWAY_PASSWORD" postgres \
   psql -U rrfs_gateway -d "$POSTGRES_DB" \
   -c "DELETE FROM rrfs.gateway_audit_events WHERE sequence = 1;" \
   || echo "Confirmed: gateway_audit_events is strictly append-only"

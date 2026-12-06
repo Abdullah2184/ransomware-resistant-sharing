@@ -712,7 +712,7 @@
               <li><strong>2. Authoritative Besu <code>eth_call</code> (1 pinned block <code>B</code>):</strong> Gateway verifies active member, exact key version, file Read ACL, active file head, and if <code>v &lt; head</code> verifies <code>hasHistoricalReadAccess(member, file, v)</code>.</li>
               <li><strong>3. Atomic Nonce + Fail-Closed Audit:</strong> consumes one-time nonce in <code>gateway_used_access_nonces</code> and commits audit row <em>before</em> returning <code>manifestHash</code>, <code>contentCid</code>, <code>envelopeSetCid</code>, and <code>epochId</code>.</li>
               <li><strong>4. Bounded Ciphertext &amp; Envelope Retrieval:</strong> <code>GET .../content</code> (<code>PermittedReader</code> semaphore, CARv1, <code>no-store</code>) and <code>GET .../envelope</code> repeat finalized ACL checks and audit commits.</li>
-              <li><strong>5. Pre-Unwrap Integrity &amp; Decryption:</strong> Client verifies CARv1 SHA-256 block digests, canonical <code>manifestHash</code>, and every chunk CID <strong>before</strong> calling <code>custody.unwrap_dek</code> &rarr; decrypts AES-256-GCM into <code>Zeroizing</code> buffer &rarr; atomic <code>0600</code> temp + <code>fsync</code> + <code>rename</code>.</li>
+              <li><strong>5. Pre-Unwrap Integrity, Decryption &amp; Advisory Scan:</strong> Client verifies CARv1 SHA-256 block digests, canonical <code>manifestHash</code>, and every chunk CID <strong>before</strong> calling <code>custody.unwrap_dek</code> &rarr; decrypts AES-256-GCM into <code>Zeroizing</code> buffer &rarr; runs client-side <code>HeuristicPostDecryptionScanner</code> (flags suspicious payloads &amp; notifies user without disabling open) &rarr; atomic <code>0600</code> temp + <code>fsync</code> + <code>rename</code>.</li>
             </ul>
           </div>
           <div style="display:flex; flex-direction:column; gap:12px;">
@@ -915,7 +915,7 @@
           <tbody>
             <tr>
               <td><strong>Zero-Mock Full-Stack Live E2E</strong><br><code>verify-full-stack-e2e.mjs</code></td>
-              <td>Real <code>cli</code> &rarr; real <code>gateway</code> (<code>rrfs_gateway</code>) &rarr; live 4-validator Besu QBFT + <code>2-of-3</code> Safe v1.4.1 + live 2-peer Kubo/Cluster + PostgreSQL <code>18.6</code> &rarr; real <code>indexer</code> (<code>rrfs_indexer</code>): login challenge replay &amp; multi-budget <code>429</code> rate limits, 1.15 MiB multi-chunk upload, ciphertext opacity, nested folders, historical fail-closed + restore V3, decoupled envelope-update vs. Safe ACL separation, Bob decrypt/revoke/write-denial, audit chain, rebuild.</td>
+              <td>Real <code>cli</code> &rarr; real <code>gateway</code> (<code>rrfs_gateway</code>) &rarr; live 4-validator Besu QBFT + <code>2-of-3</code> Safe v1.4.1 + live 2-peer Kubo/Cluster + PostgreSQL <code>18.6</code> &rarr; real <code>indexer</code> (<code>rrfs_indexer</code>): login challenge replay &amp; multi-budget <code>429</code> rate limits, 1.15 MiB multi-chunk upload, ciphertext opacity, nested folders, post-decryption EICAR flagging, historical fail-closed + restore V3, decoupled envelope-update vs. Safe ACL separation, Bob decrypt/revoke/write-denial, audit chain, rebuild.</td>
               <td><span class="pill green">10 / 10 Stages PASS</span></td>
             </tr>
             <tr>
@@ -925,8 +925,8 @@
             </tr>
             <tr>
               <td><strong>Rust Workspace Offline &amp; Lint</strong></td>
-              <td>Crypto/HPKE/EIP-712/CARv1 vectors, bounded retries, pre-confirm pending tx persistence, <code>RRDS_ENV=production</code> guards, Clippy <code>-D warnings</code>, crate boundary CI checks.</td>
-              <td><span class="pill green">152 / 152 PASS</span></td>
+              <td>Crypto/HPKE/EIP-712/CARv1 vectors, advisory post-decryption scanner, bounded retries, pre-confirm pending tx persistence, <code>RRDS_ENV=production</code> guards, Clippy <code>-D warnings</code>, crate boundary CI checks.</td>
+              <td><span class="pill green">155 / 155 PASS</span></td>
             </tr>
             <tr>
               <td><strong>Solidity &amp; Hardhat Safe Suite</strong></td>

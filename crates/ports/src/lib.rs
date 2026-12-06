@@ -23,7 +23,8 @@ pub use ledger::{
     SignedEnvelopeUpdateRequest,
 };
 pub use scanner::{
-    PreUploadScanner, ScanOutcome, ScanVerdict, ScannerError, ScannerMode, evaluate_scan_outcome,
+    PostDecryptionScanOutcome, PostDecryptionScanner, PreUploadScanner, ScanOutcome, ScanVerdict,
+    ScannerError, ScannerMode, evaluate_scan_outcome,
 };
 
 /// Opaque identifier for one key held by a custody provider.

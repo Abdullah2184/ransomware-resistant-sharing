@@ -804,20 +804,36 @@ async function main() {
     assert.ok(lsQ4.stdout.includes(fileId), "V1 file must appear inside Q4 folder");
     console.log(`  PASS: 1.15 MiB V1 pinned on 2 peers (ciphertext opaque), committed at block ${v1Block}, tx reconciled, nested folders indexed.`);
 
-    console.log("=== [6/10] Authorized Download V1 (Byte-for-Byte Verification) ===");
+    console.log("=== [6/10] Authorized Download V1 (Byte-for-Byte Verification & Post-Decryption Clean Scan) ===");
     const outV1 = path.join(tmpDir, "down-v1.bin");
     const dlV1 = await runCli(["download", fileId, "1", outV1], aliceEnv);
     assert.equal(dlV1.ok, true, dlV1.stderr);
+    assert.ok(dlV1.stdout.includes("scan=clean"), `expected clean post-decryption scan on V1: ${dlV1.stdout}`);
     assert.equal(sha256File(outV1), v1Sha, "downloaded V1 must match original 1.15 MiB SHA-256");
-    console.log("  PASS: V1 downloaded, verified, decrypted, and matched byte-for-byte.");
+    console.log("  PASS: V1 downloaded, verified, decrypted, post-decryption scan=clean, and matched byte-for-byte.");
 
-    console.log("=== [7/10] Corrupted V2 -> Historical Fail-Closed -> Safe Grant -> Append-Only Restore V3 ===");
+    console.log("=== [7/10] Corrupted/Suspicious V2 (Post-Decryption Flag) -> Historical Fail-Closed -> Safe Grant -> Append-Only Restore V3 ===");
     const v2Path = path.join(tmpDir, "corrupted-v2.bin");
-    fs.writeFileSync(v2Path, "SIMULATED_RANSOMWARE_CORRUPTED_V2\n");
+    const eicarLine = "X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
+    fs.writeFileSync(v2Path, `SIMULATED_RANSOMWARE_CORRUPTED_V2\n${eicarLine}\n`);
+    const v2Sha = sha256File(v2Path);
     const modV2 = await runCli(["modify", fileId, v2Path], aliceEnv);
     assert.equal(modV2.ok, true, modV2.stderr);
     pinnedTestCids.add(modV2.stdout.match(/contentCid=([^ ]+)/)[1]);
     pinnedTestCids.add(modV2.stdout.match(/envelopeSetCid=([^ ]+)/)[1]);
+
+    // ADVISORY POST-DECRYPTION SCANNER CHECK: Downloading suspicious V2 MUST flag & warn the user
+    // without disabling file opening (saved file still matches V2 SHA-256 byte-for-byte).
+    const outV2 = path.join(tmpDir, "down-v2-flagged.bin");
+    const dlV2 = await runCli(["download", fileId, "2", outV2], aliceEnv);
+    assert.equal(dlV2.ok, true, `download of flagged file must NOT be blocked: ${dlV2.stderr}`);
+    assert.ok(dlV2.stdout.includes("scan=flagged"), `expected scan=flagged on suspicious V2: ${dlV2.stdout}`);
+    assert.ok(
+      dlV2.stderr.includes("WARNING: Post-decryption malware scanner flagged") &&
+        dlV2.stderr.includes("eicar_test_signature_detected"),
+      `expected risk warning on stderr, got: ${dlV2.stderr}`
+    );
+    assert.equal(sha256File(outV2), v2Sha, "flagged V2 must still be saved intact so user can inspect/open it");
 
     // BAD CASES: Once V2 is head, V1 is historical — both download and restore MUST fail closed!
     const histDlDenied = await runCli(["download", fileId, "1", path.join(tmpDir, "denied-v1.bin")], aliceEnv);

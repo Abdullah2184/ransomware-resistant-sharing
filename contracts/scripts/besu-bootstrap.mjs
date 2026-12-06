@@ -800,7 +800,17 @@ function deriveHpkeX25519PublicKeyHex(seedHex) {
   return `0x${pub.toString("hex")}`;
 }
 
-async function registerDemoMember() {
+async function registerDemoMember(labelArg) {
+  if (labelArg !== undefined && !/^[a-z0-9-]+$/i.test(labelArg)) {
+    throw new Error("Member label must be alphanumeric/hyphen only (e.g. `bob`)");
+  }
+  const memberFile = labelArg
+    ? path.join(secretsDir, `besu-dev-member-${labelArg.toLowerCase()}.json`)
+    : demoMemberFile;
+  const memberSeed = labelArg
+    ? `rrds-dev-member-${labelArg.toLowerCase()}`
+    : "rrds-dev-member-alice";
+
   const dev = loadDevAccounts();
   const state = loadBootstrapState();
   const addresses = loadDeployedAddresses();
@@ -808,11 +818,11 @@ async function registerDemoMember() {
   const { publicClient, walletClient } = makeClients(dev.accounts.deployer.privateKey);
 
   let member;
-  if (fs.existsSync(demoMemberFile)) {
-    member = JSON.parse(fs.readFileSync(demoMemberFile, "utf8"));
+  if (fs.existsSync(memberFile)) {
+    member = JSON.parse(fs.readFileSync(memberFile, "utf8"));
   } else {
     fs.mkdirSync(secretsDir, { recursive: true, mode: 0o700 });
-    const memberId = keccak256(stringToBytes("rrds-dev-member-alice"));
+    const memberId = keccak256(stringToBytes(memberSeed));
     const signingKey = generatePrivateKey();
     const signingAccount = privateKeyToAccount(signingKey);
     const encryptionSeed = `0x${crypto.randomBytes(32).toString("hex")}`;
@@ -828,10 +838,10 @@ async function registerDemoMember() {
       signingKeyVersion: 1,
       encryptionKeyVersion: 1,
     };
-    fs.writeFileSync(demoMemberFile, `${JSON.stringify(member, null, 2)}\n`, {
+    fs.writeFileSync(memberFile, `${JSON.stringify(member, null, 2)}\n`, {
       mode: 0o600,
     });
-    fs.chmodSync(demoMemberFile, 0o600);
+    fs.chmodSync(memberFile, 0o600);
   }
 
   const active = await publicClient.readContract({
@@ -928,7 +938,39 @@ async function registerDemoMember() {
   console.log(`  organizationId:      ${member.organizationId}`);
   console.log(`  signingAddress:      ${member.signingAddress}`);
   console.log(`  encryptionPublicKey: ${member.encryptionPublicKey}`);
-  console.log(`  dev secrets file:    ${demoMemberFile} (0600, git-ignored)`);
+  console.log(`  dev secrets file:    ${memberFile} (0600, git-ignored)`);
+}
+
+async function setHistoricalReadViaSafe(fileId, versionNumber, memberId, granted, proposalSeed) {
+  if (!fileId || !versionNumber || !memberId) {
+    throw new Error(
+      "Usage: node scripts/besu-bootstrap.mjs grant-historical-read <fileId> <version> <memberId> [proposalSeed]"
+    );
+  }
+  const dev = loadDevAccounts();
+  const state = loadBootstrapState();
+  const addresses = loadDeployedAddresses();
+  const govArt = loadArtifact("AccessGovernance.sol", "AccessGovernance");
+  const { publicClient, walletClient } = makeClients(dev.accounts.deployer.privateKey);
+
+  const proposalId = keccak256(stringToBytes(proposalSeed ?? `safe-hist-acl-${Date.now()}`));
+  const data = encodeFunctionData({
+    abi: govArt.abi,
+    functionName: "setHistoricalReadAccess",
+    args: [fileId, BigInt(versionNumber), memberId, granted, proposalId],
+  });
+  const receipt = await execSafeTransaction({
+    publicClient,
+    walletClient,
+    chainId,
+    safeAddress: state.organizationSafeAddress,
+    ownerPrivateKeys: dev.safeOwners.organization.map((o) => o.privateKey),
+    to: addresses.accessGovernance,
+    data,
+  });
+  console.log(
+    `Executed setHistoricalReadAccess(version=${versionNumber}, granted=${granted}) via 2-of-3 organizationSafe (tx ${receipt.transactionHash}, block ${receipt.blockNumber}, proposalId=${proposalId})`
+  );
 }
 
 async function setFilePermissionViaSafe(fileId, memberId, permissionCode, granted, proposalSeed) {
@@ -1037,13 +1079,19 @@ switch (command) {
     await executeActivation();
     break;
   case "register-member":
-    await registerDemoMember();
+    await registerDemoMember(process.argv[3]);
     break;
   case "grant-read":
     await setFilePermissionViaSafe(process.argv[3], process.argv[4], 0, true, process.argv[5]);
     break;
   case "revoke-read":
     await setFilePermissionViaSafe(process.argv[3], process.argv[4], 0, false, process.argv[5]);
+    break;
+  case "grant-historical-read":
+    await setHistoricalReadViaSafe(process.argv[3], process.argv[4], process.argv[5], true, process.argv[6]);
+    break;
+  case "revoke-historical-read":
+    await setHistoricalReadViaSafe(process.argv[3], process.argv[4], process.argv[5], false, process.argv[6]);
     break;
   case "create-folder":
     await createFolderViaSafe(process.argv[3], process.argv[4]);
@@ -1056,7 +1104,7 @@ switch (command) {
     break;
   default:
     console.error(
-      "Usage: node scripts/besu-bootstrap.mjs <init-dev-accounts|deploy|schedule|execute|register-member|grant-read|revoke-read|create-folder|rename-folder|status>"
+      "Usage: node scripts/besu-bootstrap.mjs <init-dev-accounts|deploy|schedule|execute|register-member [label]|grant-read|revoke-read|grant-historical-read|revoke-historical-read|create-folder|rename-folder|status>"
     );
     process.exit(1);
 }

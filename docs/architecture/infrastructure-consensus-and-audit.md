@@ -261,10 +261,31 @@ host** (`infra/compose/ipfs-peer.yaml`) containing two tightly paired services:
   `GET /pins/{cid}` + root block presence (without blind repinning). If quorum
   is unsatisfied, the gateway fails closed with `503 replication_insufficient`
   and never commits an under-replicated CID to the blockchain.
-- **Continuous monitoring & safe GC:** `StorageHealthMonitor` probes Kubo and
-  Cluster health periodically (`GATEWAY_STORAGE_HEALTH_INTERVAL_SECONDS`), while
-  `OrphanBlobCleaner` only unpins expired `candidate` blobs after confirming
-  they are unreferenced in both PostgreSQL and authoritative Besu state.
+- **Continuous monitoring, multi-org orphan cleanup & IPFS finality:**
+  - **Who holds finality over IPFS?** **Hyperledger Besu QBFT** (`FileRegistry`
+    + `AccessGovernance` finalized contract state) is the **sole source of
+    finality** determining whether a CID is referenced or orphaned. IPFS / IPFS
+    Cluster (`CRDT`) maintains only a convergent replicated pinset with zero
+    semantic knowledge of ledger finality.
+  - **How per-organization Gateways clean orphans safely:** Each organization's
+    gateway tracks only blobs *it* staged or saw revert in its own PostgreSQL
+    table (`gateway_orphan_blobs`). Because every upload generates a fresh
+    random 256-bit DEK, random `EpochId`, and random `NoncePrefix`, an honest
+    org's abandoned CID cannot accidentally collide with another org's finalized
+    CID. `OrphanBlobCleaner` waits past `ORPHAN_RETENTION_SECONDS` (default
+    `3600s`), checks that no `pending` tx in `gateway_relayed_transactions`,
+    no PostgreSQL projection, and no authoritative **Besu QBFT** contract state
+    (`FileRegistry.getVersion` / `AccessGovernance.currentEnvelopeSet`)
+    references the CID (failing closed on RPC errors), and only then issues
+    `DELETE /pins/{cid}` via its IPFS Cluster peer (which propagates through
+    Cluster CRDT; Kubo reclaims unpinned blocks during local repo GC).
+  - **Byzantine consortium hardening (production):** In adversarial multi-org
+    consortia, Cluster `trusted_peers` / follower peering or a per-peer
+    Besu-verifying unpin guard MUST prevent a compromised gateway in Org A from
+    issuing `DELETE /pins/{cid}` against a CID that Besu still records as
+    finalized for Org B.
+  - `StorageHealthMonitor` continuously probes Kubo and Cluster health
+    (`GATEWAY_STORAGE_HEALTH_INTERVAL_SECONDS`).
 
 ### Direct Endpoint Access to IPFS — Limitation and Mitigation
 - **Why endpoints must never talk to IPFS directly:**
@@ -293,27 +314,35 @@ host** (`infra/compose/ipfs-peer.yaml`) containing two tightly paired services:
 
 ---
 
-## 5. Client-Side `PreUploadScanner` (`crates/scanner`, `crates/ports`)
+## 5. Client-Side Malware Scanners: `PreUploadScanner` & `PostDecryptionScanner` (`crates/scanner`, `crates/ports`)
 
-- **Architectural Role:** Defense-in-depth hook running **strictly on the user
-  endpoint** inside `application::UploadService` *before* local AES-256-GCM
-  encryption (the gateway cannot scan ciphertext).
-- **Port Contract (`crates/ports/src/lib.rs`):**
-  - Trait `PreUploadScanner`: `mode() -> ScannerMode`, `scan_plaintext(display_name, plaintext) -> PortFuture<ScanOutcome>`, and `evaluate(...) -> ScanVerdict`.
-  - `ScannerMode`: `Disabled` (default MVP), `Warn` (allows upload with
-    warning), `Enforce` (blocks upload on `ScanOutcome::Suspicious`).
-- **MVP Implementation & Fail-Closed Guard:**
-  - `crates/scanner::DisabledScanner` is the default MVP adapter (`Skipped` →
-    `ScanVerdict::Allow`).
-  - `apps/cli` inspects `RRDS_SCANNER_MODE` (default `"disabled"`) and **fails
-    closed** at startup if an operator sets `warn` or `enforce` without a real
-    external scanner adapter wired in, preventing false confidence that malware
-    scanning is active when it is not.
-- **Explicit Security Non-Goal:** Pre-upload scanning is an optional local
-  heuristic only; RRDS never treats a clean scan or valid EIP-712 signature as
-  proof that a version is malware-free (there is intentionally no on-chain
-  `trustedVersion` flag). Ransomware resilience relies on immutable append-only
-  history and verified restore from a clean endpoint.
+- **Architectural Role:** Defense-in-depth hooks running **strictly on the user
+  endpoint** so plaintext never leaves client memory (gateways only ever handle
+  ciphertext):
+  1. **`PreUploadScanner` (`UploadService`, before encryption):**
+     - Port `ports::PreUploadScanner` with `ScannerMode::{Disabled, Warn, Enforce}`
+       and `ScanOutcome` / `ScanVerdict`.
+     - Defaults to `crates/scanner::DisabledScanner` (`RRDS_SCANNER_MODE=disabled`).
+       `apps/cli` **fails closed** at startup if an operator sets `warn` or
+       `enforce` without an external scanner adapter attached.
+  2. **Advisory `PostDecryptionScanner` (`DownloadService`, after verified decryption):**
+     - Port `ports::PostDecryptionScanner` returning `PostDecryptionScanOutcome::{Skipped, Clean, Flagged { findings }}`.
+     - **Enabled by default** on download (`RRDS_POST_DECRYPT_SCANNER=heuristic`,
+       backed by `crates/scanner::HeuristicPostDecryptionScanner`; explicit
+       opt-out via `disabled` / `DisabledPostDecryptionScanner`).
+     - Inspects decrypted bytes and output filename for suspicious indicators
+       (EICAR test signature, ELF/PE/Mach-O headers, disguised double
+       extensions, encoded PowerShell / pipe-to-shell downloaders, Office VBA
+       auto-exec macros, and embedded active script code).
+     - **Intentionally non-blocking:** Even when suspicious indicators are
+       flagged (`scan=flagged`), the verified file is **still saved** so opening
+       is not disabled, while the CLI prints a prominent warning listing the
+       findings so the user is notified of the risk before opening it.
+- **Explicit Security Non-Goal:** Endpoint scanners are best-effort heuristics
+  only; RRDS never treats a clean scan or valid EIP-712 signature as proof that
+  a version is malware-free (there is intentionally no on-chain `trustedVersion`
+  flag). Ransomware resilience relies on immutable append-only history and
+  verified restore from a clean endpoint.
 
 ---
 

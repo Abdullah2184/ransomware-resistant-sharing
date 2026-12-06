@@ -21,8 +21,8 @@ use crypto::DEFAULT_CHUNK_SIZE_BYTES;
 use domain::{EvmAddress, FileId, FolderId, KeyVersion, MemberId, ProposalId, VersionNumber};
 use gateway_client::{GatewayHttpClient, encode_hex, parse_hex_20, parse_hex_32};
 use key_custody::{CustodyStartupPolicy, DevelopmentKeyCustody, verify_provider_policy};
-use ports::{KeyCustodyProvider, LedgerPort, SystemClock};
-use scanner::DisabledScanner;
+use ports::{KeyCustodyProvider, LedgerPort, PostDecryptionScanner, SystemClock};
+use scanner::{DisabledPostDecryptionScanner, DisabledScanner, HeuristicPostDecryptionScanner};
 use zeroize::Zeroizing;
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -101,6 +101,7 @@ struct CliEnvConfig {
     file_registry: Option<EvmAddress>,
     audience: String,
     min_pin_replicas: usize,
+    post_decrypt_scanner_enabled: bool,
     session_file: Option<PathBuf>,
 }
 
@@ -164,6 +165,21 @@ impl CliEnvConfig {
                 "RRDS_SCANNER_MODE `{scanner_mode}` requires an active scanner adapter (only `disabled` is available in the MVP)"
             ));
         }
+        let post_decrypt_scanner =
+            env::var("RRDS_POST_DECRYPT_SCANNER").unwrap_or_else(|_| "heuristic".to_owned());
+        let post_decrypt_scanner_enabled = match post_decrypt_scanner
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "heuristic" | "enabled" | "true" => true,
+            "disabled" | "off" | "false" => false,
+            _ => {
+                return Err(format!(
+                    "RRDS_POST_DECRYPT_SCANNER `{post_decrypt_scanner}` is invalid (expected `heuristic` or `disabled`)"
+                ));
+            }
+        };
         let session_file = env::var("RRDS_SESSION_FILE")
             .ok()
             .filter(|v| !v.is_empty())
@@ -177,6 +193,7 @@ impl CliEnvConfig {
             file_registry,
             audience,
             min_pin_replicas,
+            post_decrypt_scanner_enabled,
             session_file,
         })
     }
@@ -724,6 +741,11 @@ async fn cmd_download(args: &[String]) -> Result<(), String> {
     let gateway = config.gateway_client()?;
     gateway.set_bearer_token(load_bearer_token(&config)?);
 
+    let post_scanner: Arc<dyn PostDecryptionScanner> = if config.post_decrypt_scanner_enabled {
+        Arc::new(HeuristicPostDecryptionScanner::new())
+    } else {
+        Arc::new(DisabledPostDecryptionScanner::new())
+    };
     let downloader = DownloadService::new(
         custody,
         gateway.clone(),
@@ -734,7 +756,8 @@ async fn cmd_download(args: &[String]) -> Result<(), String> {
             access_governance,
             operation_ttl_seconds: DEFAULT_OPERATION_TTL_SECONDS,
         },
-    );
+    )
+    .with_post_decryption_scanner(post_scanner);
     let access = downloader
         .authorize_version(file_id, version)
         .await
@@ -745,18 +768,39 @@ async fn cmd_download(args: &[String]) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?;
     let decrypted = downloader
-        .decrypt_authorized_package(access, Some(expected_manifest_hash), &package)
+        .decrypt_authorized_package_with_name(
+            access,
+            Some(expected_manifest_hash),
+            &package,
+            Some(output_path),
+        )
         .await
         .map_err(|e| e.to_string())?;
     // Plaintext is written atomically via a 0600 fsync'd temp file only after
     // full manifest, CID, and AES-GCM tag verification (§9.3 #7).
+    // Even if the advisory post-decryption scanner flags suspicious patterns,
+    // the file is still saved so opening is not disabled, while the user is
+    // prominently notified of the risk.
     write_file_atomic_restricted(Path::new(output_path), decrypted.plaintext.as_slice())?;
+    if decrypted.post_decryption_scan.is_flagged() {
+        eprintln!(
+            "WARNING: Post-decryption malware scanner flagged '{output_path}' as potentially suspicious!"
+        );
+        eprintln!(
+            "  Findings: {}",
+            decrypted.post_decryption_scan.findings().join(", ")
+        );
+        eprintln!(
+            "  The file has still been saved so you may inspect or open it at your own discretion, but exercise caution before opening or executing it."
+        );
+    }
     println!(
-        "downloaded fileId={} version={} bytes={} manifestHash={} output={output_path}",
+        "downloaded fileId={} version={} bytes={} manifestHash={} scan={} output={output_path}",
         decrypted.access.file_id,
         decrypted.access.version_number.get(),
         decrypted.plaintext.len(),
-        decrypted.manifest_hash
+        decrypted.manifest_hash,
+        decrypted.post_decryption_scan.status_label()
     );
     Ok(())
 }
@@ -1042,6 +1086,8 @@ Environment:
   CONTRACT_FILE_REGISTRY_ADDRESS       Deployed FileRegistry address
   GATEWAY_AUDIENCE                     Expected login challenge audience (default: {DEFAULT_AUDIENCE})
   MIN_PIN_REPLICAS                     Minimum Cluster replicas (default: {DEFAULT_MIN_PIN_REPLICAS})
+  RRDS_SCANNER_MODE                    Pre-upload scanner mode (default: disabled)
+  RRDS_POST_DECRYPT_SCANNER            Advisory post-decryption scanner (default: heuristic; or disabled)
   RRDS_SESSION_TOKEN / RRDS_SESSION_FILE  Bearer session token or 0600 session file path
 
 Note: Member registration and Read/Write ACL/revocation proposals are executed
@@ -1988,9 +2034,10 @@ mod tests {
         }
     }
 
+    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn production_env_refuses_unsafe_dev_custody_and_insecure_http() {
-        static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         let _guard = ENV_LOCK.lock().await;
 
         let prev_env = env::var("RRDS_ENV").ok();
@@ -2037,6 +2084,46 @@ mod tests {
             match prev_url {
                 Some(v) => env::set_var("GATEWAY_URL", v),
                 None => env::remove_var("GATEWAY_URL"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn post_decryption_scanner_env_defaults_to_heuristic_and_validates_values() {
+        let _guard = ENV_LOCK.lock().await;
+        let prev = env::var("RRDS_POST_DECRYPT_SCANNER").ok();
+
+        // SAFETY: serialized via ENV_LOCK within this unit test binary.
+        unsafe {
+            env::remove_var("RRDS_POST_DECRYPT_SCANNER");
+        }
+        assert!(
+            CliEnvConfig::from_env()
+                .unwrap()
+                .post_decrypt_scanner_enabled
+        );
+
+        unsafe {
+            env::set_var("RRDS_POST_DECRYPT_SCANNER", "disabled");
+        }
+        assert!(
+            !CliEnvConfig::from_env()
+                .unwrap()
+                .post_decrypt_scanner_enabled
+        );
+
+        unsafe {
+            env::set_var("RRDS_POST_DECRYPT_SCANNER", "invalid-mode");
+        }
+        let err = CliEnvConfig::from_env()
+            .err()
+            .expect("reject invalid scanner mode");
+        assert!(err.contains("RRDS_POST_DECRYPT_SCANNER"));
+
+        unsafe {
+            match prev {
+                Some(v) => env::set_var("RRDS_POST_DECRYPT_SCANNER", v),
+                None => env::remove_var("RRDS_POST_DECRYPT_SCANNER"),
             }
         }
     }

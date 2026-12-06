@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crypto::{
     AccessLookup, ChainId, ChunkDecryptor, DataEncryptionKey, Eip712Domain, EncryptedChunk,
     EncryptedFileManifest, EncryptionContext, KeyEnvelopeSet, UnixDeadline, WrapContext,
@@ -5,7 +7,8 @@ use crypto::{
 };
 use domain::{AccessReference, DomainError, EvmAddress, FileId, ManifestHash, VersionNumber};
 use ports::{
-    BlobStore, Clock, CustodyError, KeyCustodyProvider, LedgerPort, SignedAccessLookupRequest,
+    BlobStore, Clock, CustodyError, KeyCustodyProvider, LedgerPort, PostDecryptionScanOutcome,
+    PostDecryptionScanner, SignedAccessLookupRequest,
 };
 use tokio::io::AsyncReadExt;
 use zeroize::Zeroizing;
@@ -38,12 +41,14 @@ pub struct EncryptedPackageBytes {
     pub chunks: Vec<(u32, Vec<u8>)>,
 }
 
-/// Verified decrypted plaintext and optional decrypted private metadata.
+/// Verified decrypted plaintext, optional decrypted private metadata, and
+/// advisory post-decryption scanner outcome.
 pub struct DecryptedVersion {
     pub access: AccessReference,
     pub manifest_hash: ManifestHash,
     pub plaintext: Zeroizing<Vec<u8>>,
     pub private_metadata: Option<Zeroizing<Vec<u8>>>,
+    pub post_decryption_scan: PostDecryptionScanOutcome,
 }
 
 /// Client-side authorized retrieval and verified decryption service.
@@ -53,6 +58,7 @@ pub struct DownloadService<K, B, L, C> {
     ledger: L,
     clock: C,
     config: DownloadConfig,
+    post_decryption_scanner: Option<Arc<dyn PostDecryptionScanner>>,
 }
 
 impl<K, B, L, C> DownloadService<K, B, L, C>
@@ -69,7 +75,16 @@ where
             ledger,
             clock,
             config,
+            post_decryption_scanner: None,
         }
+    }
+
+    /// Attaches an advisory client-side post-decryption scanner that inspects
+    /// verified decrypted bytes and flags suspicious content without disabling
+    /// access to the file.
+    pub fn with_post_decryption_scanner(mut self, scanner: Arc<dyn PostDecryptionScanner>) -> Self {
+        self.post_decryption_scanner = Some(scanner);
+        self
     }
 
     /// Signs an EIP-712 `AccessLookup` request and obtains authoritative CID references.
@@ -128,12 +143,26 @@ where
     }
 
     /// Fetches the canonical envelope set for an authorized reference, unwraps the DEK
-    /// via key custody, validates the manifest and every chunk CID, and decrypts all chunks.
+    /// via key custody, validates the manifest and every chunk CID, decrypts all chunks,
+    /// and runs any configured advisory post-decryption scanner.
     pub async fn decrypt_authorized_package(
         &self,
         access: AccessReference,
         expected_manifest_hash: Option<ManifestHash>,
         package: &EncryptedPackageBytes,
+    ) -> Result<DecryptedVersion, DomainError> {
+        self.decrypt_authorized_package_with_name(access, expected_manifest_hash, package, None)
+            .await
+    }
+
+    /// Same as [`Self::decrypt_authorized_package`], additionally passing an optional
+    /// output/display filename hint to the advisory post-decryption scanner.
+    pub async fn decrypt_authorized_package_with_name(
+        &self,
+        access: AccessReference,
+        expected_manifest_hash: Option<ManifestHash>,
+        package: &EncryptedPackageBytes,
+        file_name: Option<&str>,
     ) -> Result<DecryptedVersion, DomainError> {
         let identity = self
             .custody
@@ -274,11 +303,25 @@ where
             .finish()
             .map_err(|_| DomainError::IntegrityCheckFailed)?;
 
+        // Run optional client-side post-decryption scanner strictly in-memory on
+        // the endpoint. Advisory only: suspicious files are flagged so the user
+        // is warned before opening, while never disabling access to the file.
+        let post_decryption_scan = match &self.post_decryption_scanner {
+            Some(scanner) => scanner
+                .scan_decrypted(file_name, plaintext.as_slice())
+                .await
+                .unwrap_or_else(|_| PostDecryptionScanOutcome::Flagged {
+                    findings: vec!["post_decryption_scanner_error".to_owned()],
+                }),
+            None => PostDecryptionScanOutcome::Skipped,
+        };
+
         Ok(DecryptedVersion {
             access,
             manifest_hash,
             plaintext,
             private_metadata,
+            post_decryption_scan,
         })
     }
 }

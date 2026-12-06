@@ -44,12 +44,14 @@ The system provides:
   - [Authentication and Challenge-Response Workflow](docs/architecture/authentication-and-challenge.md)
   - [Historical Access Model](docs/architecture/historical-access.md)
   - [Data Recovery and Key Revocation](docs/architecture/recovery-and-revocation.md)
+  - [Infrastructure, Consensus Finality, Auditing & Placement](docs/architecture/infrastructure-consensus-and-audit.md)
 - **Threat Model & Security Boundaries:** [`docs/threat-model.md`](docs/threat-model.md)
 - **Smart Contract API & Gas Reference:** [`docs/contract-api.md`](docs/contract-api.md)
 - **Gateway HTTP API:** [`docs/api.md`](docs/api.md)
 - **Architecture Decision Records (ADRs):** [`docs/adr/`](docs/adr/)
 - **Design Decisions & MVP Limitations:** [`docs/decisions/README.md`](docs/decisions/README.md)
 - **Cross-Component Coupling & Development Notes:** [`docs/development-notes.md`](docs/development-notes.md)
+- **Test Organization & Execution Guide:** [`tests/README.md`](tests/README.md)
 - **Incident Recovery & Operations Runbook:** [`docs/runbooks/ransomware-recovery.md`](docs/runbooks/ransomware-recovery.md)
 - **Consortium Operational & Governance Policies (§17):** [`docs/operations/consortium-policies.md`](docs/operations/consortium-policies.md)
 - **Production-Separated Per-Role Compose Templates:** [`infra/compose/README.md`](infra/compose/README.md)
@@ -58,7 +60,7 @@ The system provides:
 - **Full-Stack Zero-Mock Live E2E Verification:** [`contracts/scripts/verify-full-stack-e2e.mjs`](contracts/scripts/verify-full-stack-e2e.mjs)
 - **Scripted Local Demo:** [`scripts/demo-local.sh`](scripts/demo-local.sh)
 - **Detailed Progress & Historical Log:** [`progress_report.md`](progress_report.md)
-- **Living Engineering Review:** [`agentic_review.md`](agentic_review.md)
+- **Independent Agentic Engineering Reviews (Versioned Archive):** [`agentic_reviews/README.md`](agentic_reviews/README.md) (latest summary also linked from [`agentic_review.md`](agentic_review.md))
 
 ## System Architecture & Deployment Placement
 
@@ -67,11 +69,12 @@ Docker Compose co-locates services for development convenience only):
 
 | Deployment Host / Domain | Repository Modules | Responsibilities & Data Boundary |
 | --- | --- | --- |
-| **User / Client Endpoint** | [`apps/cli`](apps/cli/README.md), [`crates/application`](crates/application/README.md), [`crates/crypto`](crates/crypto/README.md), [`crates/key_custody`](crates/key_custody/README.md), [`crates/scanner`](crates/scanner/README.md) | Local AES-256-GCM encryption/decryption, HPKE wrapping, EIP-712 signing via hardware key custody. Only component permitted to hold plaintext or unwrapped DEKs. |
-| **Organization Gateway Server** | [`services/gateway`](services/gateway/README.md), [`crates/ipfs_adapter`](crates/ipfs_adapter/README.md), [`crates/chain_adapter`](crates/chain_adapter/README.md), [`crates/metadata_store`](crates/metadata_store/README.md) | Authenticated HTTP API, PostgreSQL rate limiting & append-only hash-chained audit trail, authoritative Besu `eth_call` authorization, ciphertext/envelope retrieval, pin-before-commit enforcement, and Type-2 transaction relay. Never sees plaintext or DEKs. |
-| **Organization Indexer & Database** | [`services/indexer`](services/indexer/README.md), [`crates/metadata_store`](crates/metadata_store/README.md) | Projects QBFT-committed Besu events into rebuildable PostgreSQL tables for browsing/history. Informational only; never authorizes access. |
+| **User / Client Endpoint** | [`apps/cli`](apps/cli/README.md), [`crates/application`](crates/application/README.md), [`crates/crypto`](crates/crypto/README.md), [`crates/key_custody`](crates/key_custody/README.md), [`crates/scanner`](crates/scanner/README.md) | Local AES-256-GCM encryption/decryption, HPKE wrapping, EIP-712 signing via key custody, optional pre-upload scanning, and advisory post-decryption malware flagging. Only component permitted to hold plaintext or unwrapped DEKs. |
+| **Organization Gateway Server** | [`services/gateway`](services/gateway/README.md), [`crates/ipfs_adapter`](crates/ipfs_adapter/README.md), [`crates/chain_adapter`](crates/chain_adapter/README.md), [`crates/metadata_store`](crates/metadata_store/README.md) | Authenticated HTTP API, PostgreSQL rate limiting & append-only hash-chained audit trail (`rrfs_gateway` role), authoritative Besu `eth_call` authorization, ciphertext/envelope retrieval, pin-before-commit enforcement, and Type-2 transaction relay. Never sees plaintext or DEKs. |
+| **Organization Indexer Server** | [`services/indexer`](services/indexer/README.md), [`crates/chain_adapter`](crates/chain_adapter/README.md), [`crates/metadata_store`](crates/metadata_store/README.md) | Projects QBFT-committed Besu events into rebuildable PostgreSQL tables (`rrfs_indexer` role) for browsing/history. Informational only; never authorizes access and has zero access to `gateway_*` tables or IPFS. |
+| **Organization Database Server** | [`infra/compose/database.yaml`](infra/compose/database.yaml), [`infra/postgres/`](infra/postgres/README.md), [`crates/metadata_store`](crates/metadata_store/README.md) | Dedicated PostgreSQL `18.6` host separated from Gateway and Indexer in production (HA primary+standby + PITR). Enforces migrations `0001`–`0007`, 4-role RBAC (`rrfs_migrator`, `rrfs_indexer`, `rrfs_gateway`, `rrfs_audit_reader`), and append-only audit triggers. |
 | **Consortium IPFS / Cluster Peers** | [`infra/ipfs-cluster`](infra/ipfs-cluster/README.md) | Private-swarm Kubo + IPFS Cluster peers storing encrypted content packages and immutable envelope sets. Admin APIs are never exposed to endpoints. |
-| **Consortium Besu QBFT Validators & RPC** | [`contracts/`](contracts/), [`infra/besu-qbft`](infra/besu-qbft/README.md) | 4-validator QBFT network + RPC node hosting `AccessGovernance`, `FileRegistry`, and `RrdsTimelockController`. Authoritative source of truth. |
+| **Consortium Besu QBFT Validators & RPC** | [`contracts/`](contracts/), [`infra/besu-qbft`](infra/besu-qbft/README.md) | 4-validator QBFT network (no JSON-RPC) + non-validator hardened RPC node hosting `AccessGovernance`, `FileRegistry`, and `RrdsTimelockController`. Authoritative source of truth. |
 
 ## Technology Stack & Pinned Toolchain
 
@@ -111,16 +114,18 @@ Docker Compose co-locates services for development convenience only):
    cargo clippy --workspace --all-targets --locked --offline -- -D warnings
    ```
 
-4. Run live local integration tests against running Compose services (never
-   run `docker compose down -v` and do not target `rrfs_dev` for test runs):
+4. Run live local integration & full-stack E2E tests against running Compose
+   services (never run `docker compose down -v` and never target `rrfs_dev` for
+   test runs; see [`tests/README.md`](tests/README.md) for the complete matrix):
 
    ```shell
    set -a && . ./.env && set +a
-   cargo test -p ipfs-adapter --locked --test cluster_integration -- --ignored
-   DATABASE_URL="${DATABASE_URL%/*}/rrfs_indexer_test" cargo test -p metadata-store -p indexer -p gateway --locked
+   DATABASE_URL="${DATABASE_URL%/*}/rrfs_indexer_test" \
+     cargo test -p metadata-store -p indexer -p gateway --locked --offline -- --ignored --test-threads=1
+   node contracts/scripts/verify-full-stack-e2e.mjs
    ```
 
-## Current Implementation & Verification Status (28 November 2026)
+## Current Implementation & Verification Status (6 December 2026)
 
 - **Implemented and verified across the full stack:**
   - **CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):** Automated
@@ -138,9 +143,12 @@ Docker Compose co-locates services for development convenience only):
     1 MiB AES-256-GCM chunks, official RFC 9180 + OpenSSL HPKE vectors
     ([`tests/fixtures/hpke-rfc9180-v1.json`](tests/fixtures/hpke-rfc9180-v1.json)),
     EIP-712 cross-language parity, `RRDSPKG1` framing, `PreUploadScanner`
-    (`DisabledScanner` default), `CustodyStartupPolicy` production guard, and
-    `AuthService` / `UploadService` (with `restore_version_from`) /
-    `DownloadService` / `ShareService`.
+    (`DisabledScanner` default), advisory `PostDecryptionScanner`
+    (`HeuristicPostDecryptionScanner` default on download — flags suspicious
+    payloads and notifies the user without disabling opening),
+    `CustodyStartupPolicy` production guard, and `AuthService` /
+    `UploadService` (with `restore_version_from`) / `DownloadService` /
+    `ShareService`.
   - **Storage (`crates/ipfs_adapter`):** Kubo `0.43.1` + Cluster `1.1.6`
     multi-peer upload/retrieval failover, pin quorum verification, Cluster
     `unpin`, and `health_status` probing — verified live against two local
