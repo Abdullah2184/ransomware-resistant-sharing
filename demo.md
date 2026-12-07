@@ -1,16 +1,37 @@
 # RRDS MVP End-to-End Demonstration Guide
 
 This guide walks a maintainer step-by-step through demonstrating the complete
-**Blockchain-Based Ransomware-Resistant Data Sharing (RRDS)** MVP from clean
-infrastructure bring-up through QBFT node/block validation, audited Safe v1.4.1
-(`2-of-3`) governance and 24-hour timelock activation, least-privilege indexer
-and gateway startup, encrypted file upload/download, append-only ransomware
-recovery, Safe-governed ACL changes, relayed envelope-set sharing, revocation, and
-both on-chain and off-chain auditing.
+**Blockchain-Based Ransomware-Resistant Data Sharing (RRDS)** MVP — from tool
+and infrastructure verification through QBFT consensus validation, audited Safe
+v1.4.1 (`2-of-3`) governance, least-privilege indexer and gateway operation,
+client-side encrypted upload/download, advisory post-decryption malware
+flagging, append-only ransomware recovery, Safe-governed ACL changes,
+zero-re-encryption sharing, revocation, and dual-plane auditing.
 
-Every command in this guide matches the current implemented architecture (Rust
-`1.99.1`, Solidity `0.8.34` / `@safe-global/safe-contracts@1.4.1`, Hyperledger
-Besu `26.11.0` QBFT, Kubo `0.43.1`, IPFS Cluster `1.1.6`, PostgreSQL `18.6`).
+Every command matches the implemented architecture (Rust `1.99.1`, Solidity
+`0.8.34` / `@safe-global/safe-contracts@1.4.1`, Hyperledger Besu `26.11.0`
+QBFT, Kubo `0.43.1`, IPFS Cluster `1.1.6`, PostgreSQL `18.6`).
+
+---
+
+## Quick-Start: Where Should You Start?
+
+| Your Current Environment State | Where to Start | What to Skip |
+| --- | --- | --- |
+| **Fresh machine** (nothing installed, built, or deployed yet) | Start at **[Section 1](#1-prerequisites-package-verification--build)** and follow sequentially through Section 7. | Nothing (note: Section 3.2 includes a real **24-hour** `RrdsTimelockController` delay before activation). |
+| **Docker infra, PostgreSQL migrations, & Safe/contracts already deployed and activated** *(most repeat demos — Terminal 1 & 2 stopped)* | Verify containers (`docker ps`), run optional 1-minute proofs in **[Section 2.4](#24-verify-all-10-containers--infrastructure-health)** & **[Section 3.2 status](#32-deploy-or-verify-audited-safe-v141-2-of-3-governance--contracts)**, then start **[Section 4](#4-start-indexer--gateway-least-privilege-runtime)**. | **Skip** Sections 1, 2.1 `init-secrets.sh`, 2.2 steps 1–3, 2.3 `prepare.sh`, and **never re-run** Section 3.2 `deploy`/`schedule`/`execute` (re-deploying triggers a fresh 24-hour timelock wait). |
+| **Everything is ALREADY running** (all 10 containers + Terminal 1 Indexer + Terminal 2 Gateway are live) | Jump straight to **[Section 5](#5-user-commands-indexing-downloading--ransomware-recovery)** (re-run `cli login` in Terminal 3 if >15 minutes have elapsed, then upload a fresh file). | Skip Sections 1–4 completely. |
+
+### Four-Terminal Layout Used Throughout This Guide
+
+Every command block below is explicitly tagged with which terminal window to
+use so environment variables (`$FILE_ID`, `$BOB_MEMBER_ID`, DB credentials, and
+session paths) never collide:
+
+- **`[Terminal 1 — Indexer]`**: Runs `./target/debug/indexer` as least-privilege `rrfs_indexer` (also used for Section 7.3 `--rebuild-projections`).
+- **`[Terminal 2 — Gateway]`**: Runs `./target/debug/gateway` as least-privilege `rrfs_gateway` (keep visible to show live structured JSON request logs and `X-Request-Id`).
+- **`[Terminal 3 — Alice & Admin/Safe]`**: Runs Alice's `cli` commands, `besu-bootstrap.mjs` `2-of-3` Safe governance commands, IPFS Cluster pin checks, and PostgreSQL audit queries.
+- **`[Terminal 4 — Bob]`**: Runs Bob's `cli` commands with Bob's own keys and separate session file (`/tmp/rrds-bob.session`).
 
 ---
 
@@ -18,275 +39,265 @@ Besu `26.11.0` QBFT, Kubo `0.43.1`, IPFS Cluster `1.1.6`, PostgreSQL `18.6`).
 
 > **Important — Separate Systems in Production:**
 > In a real consortium deployment, RRDS infrastructure is **never** co-located
-> on a single machine. Each trust domain runs on separate hosts and
-> administrative boundaries using the per-role templates in
-> [`infra/compose/`](infra/compose/README.md) and the governance policies in
-> [`docs/operations/consortium-policies.md`](docs/operations/consortium-policies.md):
+> on one machine. Each trust domain runs on separate hosts and administrative
+> boundaries using the per-role templates in
+> [`infra/compose/`](infra/compose/README.md), the per-host secret map in
+> [`docs/architecture/infrastructure-consensus-and-audit.md`](docs/architecture/infrastructure-consensus-and-audit.md),
+> and [`docs/operations/consortium-policies.md`](docs/operations/consortium-policies.md):
 >
 > | Trust Domain / Host | Production Template | Local Demo Co-Location |
 > | --- | --- | --- |
 > | **4+ Independent Consortium Validators** (no JSON-RPC) | [`infra/compose/besu-validator.yaml`](infra/compose/besu-validator.yaml) | `validator1`–`validator4` in [`infra/besu-qbft/compose.yaml`](infra/besu-qbft/compose.yaml) |
 > | **Organization Non-Validator Besu RPC Node** | [`infra/compose/besu-rpc.yaml`](infra/compose/besu-rpc.yaml) | `rpcnode` (`127.0.0.1:8545`) in [`infra/besu-qbft/compose.yaml`](infra/besu-qbft/compose.yaml) |
 > | **Consortium Member Storage Peers** (1 per org) | [`infra/compose/ipfs-peer.yaml`](infra/compose/ipfs-peer.yaml) | `kubo`/`kubo2` + `cluster1`/`cluster2` in [`infra/compose.yaml`](infra/compose.yaml) |
-> | **Organization PostgreSQL `18.6` Host** | [`infra/compose/database.yaml`](infra/compose/database.yaml) | `postgres` (`127.0.0.1:5432`) in [`infra/compose.yaml`](infra/compose.yaml) |
-> | **Organization Indexer Host** (`rrfs_indexer`) | [`infra/compose/indexer.yaml`](infra/compose/indexer.yaml) | Local `./target/debug/indexer` process |
-> | **Organization Gateway Host** (`rrfs_gateway` + TLS) | [`infra/compose/gateway.yaml`](infra/compose/gateway.yaml) + [`Caddyfile.example`](infra/compose/Caddyfile.example) | Local `./target/debug/gateway` (`127.0.0.1:8080`) |
-> | **End-User Workstations** (plaintext & DEK boundary) | [`apps/cli`](apps/cli/README.md) with hardware key custody | Local `./target/debug/cli` process |
+> | **Organization Dedicated PostgreSQL `18.6` Host** | [`infra/compose/database.yaml`](infra/compose/database.yaml) | `postgres` (`127.0.0.1:5432`) in [`infra/compose.yaml`](infra/compose.yaml) |
+> | **Organization Indexer Host** (`rrfs_indexer`) | [`infra/compose/indexer.yaml`](infra/compose/indexer.yaml) | Local `./target/debug/indexer` (`[Terminal 1]`) |
+> | **Organization Gateway Host** (`rrfs_gateway` + TLS) | [`infra/compose/gateway.yaml`](infra/compose/gateway.yaml) + [`Caddyfile.example`](infra/compose/Caddyfile.example) | Local `./target/debug/gateway` (`[Terminal 2]`) |
+> | **End-User Workstations** (ONLY plaintext & DEK zone) | [`apps/cli`](apps/cli/README.md) with hardware key custody | Local `./target/debug/cli` (`[Terminal 3 & 4]`) |
 
-> **MVP Key Custody Boundary:**
-> This MVP uses `DevelopmentKeyCustody` (CLI) and `DevelopmentRelayerSigner`
-> (gateway), explicitly gated by `RRDS_ALLOW_UNSAFE_DEV_CUSTODY=true` and
-> `GATEWAY_ALLOW_UNSAFE_DEV_RELAYER=true` with `RRDS_ENV=development`. Both
-> `gateway` and `indexer` refuse unsafe dev flags and placeholder credentials
-> whenever `RRDS_ENV=production`. Hardware HSM / PKCS#11 custody adapters are
-> post-MVP behind the existing `KeyCustodyProvider` and `RelayerSigner` traits.
->
-> **Secret Hygiene:** Never print, copy, commit, or replace `.env`,
-> `infra/ipfs-cluster/secrets/*`, `contracts/secrets/*`, or
-> `infra/besu-qbft/networkFiles/keys/*`.
+> **MVP Key Custody & Secret Hygiene:**
+> - This MVP uses `DevelopmentKeyCustody` (CLI) and `DevelopmentRelayerSigner`
+>   (gateway), gated by `RRDS_ALLOW_UNSAFE_DEV_CUSTODY=true` and
+>   `GATEWAY_ALLOW_UNSAFE_DEV_RELAYER=true` under `RRDS_ENV=development`. All
+>   services refuse unsafe dev flags and placeholder secrets when
+>   `RRDS_ENV=production`.
+> - Never print, copy, commit, or replace `.env`, `infra/ipfs-cluster/secrets/*`,
+>   `contracts/secrets/*`, or `infra/besu-qbft/networkFiles/keys/*`.
+> - Never run `docker compose down -v` (wiping Besu volumes creates a brand-new
+>   chain and invalidates deployed Safe/contract addresses).
 
 ---
 
-## 1. Prerequisites & Build
+## 1. Prerequisites, Package Verification, & Build *(Skip if Already Built)*
 
-Confirm required tools are installed (`docker`, `cargo`, `node`, `pnpm`,
-`psql`, `curl`, `python3`), then build the workspace binaries and compile the
-Solidity contracts:
+### 1.1 Verify Installed Toolchains & Packages
 
+**`[Terminal 3 — Alice & Admin/Safe]`**
+```shell
+# Verify required CLI tools and pinned toolchain versions
+docker --version
+docker compose version
+rustc --version        # expected: 1.99.x
+cargo --version
+node --version         # expected: v26.13.x
+pnpm --version         # expected: 12.18.x
+python3 --version
+curl --version | head -n 1
+
+# Verify local .env exists (without printing its contents) and contracts deps are installed
+test -f .env && echo ".env present" || echo "MISSING .env — copy from .env.example and set random passwords"
+test -d contracts/node_modules && echo "contracts/node_modules present" || echo "Run: pnpm --dir contracts install --frozen-lockfile"
+```
+
+**What this establishes:** Confirms the exact pinned Rust, Node.js, pnpm, and
+Docker Compose v2 runtimes are available and that the git-ignored `.env` and
+Hardhat/Safe `node_modules` dependencies are present before starting services.
+
+### 1.2 Build Rust Binaries & Compile Solidity Contracts
+
+**`[Terminal 3 — Alice & Admin/Safe]`**
 ```shell
 # Build standalone migrator, indexer, gateway, and user CLI (offline, locked)
 cargo build --workspace --locked --offline
 
 # Compile Solidity contracts (AccessGovernance, FileRegistry, RrdsTimelockController)
 pnpm --dir contracts exec hardhat compile
+
+# Confirm all four Rust binaries exist
+ls -lh ./target/debug/rrds-migrate ./target/debug/indexer ./target/debug/gateway ./target/debug/cli
 ```
 
-Verify the compiled binaries are present:
-
-- `./target/debug/rrds-migrate` — least-privilege SQLx migration runner (`run` / `verify`)
-- `./target/debug/indexer` — finalized-block Besu event indexer
-- `./target/debug/gateway` — authenticated HTTP API, IPFS Cluster proxy, and Type-2 relayer
-- `./target/debug/cli` — end-user CLI (`rrds`)
-
-Ensure your local git-ignored `.env` exists (based on [`.env.example`](.env.example))
-with unique randomly generated passwords for `POSTGRES_PASSWORD`,
-`RRFS_MIGRATOR_PASSWORD`, `RRFS_GATEWAY_PASSWORD`, and `RRFS_INDEXER_PASSWORD`.
+**What this establishes:** Compiles the entire 12-crate Rust workspace offline
+against `Cargo.lock` (producing `rrds-migrate`, `indexer`, `gateway`, and `cli`)
+and verifies the optimized Solidity `0.8.34` artifacts (`AccessGovernance`
+`17,475` runtime bytes, well below the `24,576`-byte EIP-170 ceiling).
 
 ---
 
-## 2. Infrastructure Setup & Verification
+## 2. Infrastructure Setup & Health Verification
 
 ### 2.1 Private 2-Peer IPFS / IPFS Cluster & PostgreSQL `18.6`
 
-Generate local private-swarm and Cluster secrets once, launch PostgreSQL plus
-both Kubo/Cluster peers, and verify 2-peer replication:
-
+**`[Terminal 3 — Alice & Admin/Safe]`**
 ```shell
+# First-time only (idempotent; skips if secrets already exist):
 sh infra/ipfs-cluster/init-secrets.sh
+
+# Start (or ensure running) PostgreSQL + 2 Kubo daemons + 2 CRDT Cluster peers:
 docker compose --env-file .env -f infra/compose.yaml up -d
-sh infra/ipfs-cluster/verify.sh
 ```
 
-Expected output from `verify.sh`:
-- Two distinct peers (`rrfs-cluster-1` and `rrfs-cluster-2`) in `peers ls`.
-- A test CID imported with the RRDS UnixFS profile (`cid-version=1`,
-  `sha2-256`, `size-1048592`, `raw-leaves=true`, `--pin=false`) reaching
-  `PINNED` status on **both** Cluster peers and verified retrievable from both
-  `kubo` and `kubo2`.
+### 2.2 PostgreSQL Roles, Migrations (`0001`–`0007`), & RBAC *(Steps 1–3 First-Time Only)*
 
-### 2.2 PostgreSQL Roles, Real SQLx Migrations (`0001`–`0007`), & RBAC
+In production, `rrfs_migrator` owns DDL, while `rrfs_gateway` and
+`rrfs_indexer` connect with least-privilege roles and
+`DATABASE_MIGRATION_MODE=verify`.
 
-In production, `rrfs_migrator` runs schema migrations, while `rrfs_gateway` and
-`rrfs_indexer` connect with least-privilege credentials and
-`DATABASE_MIGRATION_MODE=verify` (read-only schema checksum check).
+**`[Terminal 3 — Alice & Admin/Safe]`**
+```shell
+set -a && . ./.env && set +a
 
-1. Create the least-privilege roles and `rrfs` schema once (substitute your
-   actual generated passwords from `.env` without echoing them into shell
-   history or logs):
+# --- FIRST-TIME ONLY (Steps 1–3; skip on repeat demos) ---
+# 1. Create least-privilege roles and the `rrfs` schema
+docker compose --env-file .env -f infra/compose.yaml exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+  -v migrator_pw="$RRFS_MIGRATOR_PASSWORD" \
+  -v gateway_pw="$RRFS_GATEWAY_PASSWORD" \
+  -v indexer_pw="$RRFS_INDEXER_PASSWORD" <<'SQL'
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rrfs_migrator') THEN
+    EXECUTE format('CREATE ROLE rrfs_migrator LOGIN PASSWORD %L', :'migrator_pw');
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rrfs_gateway') THEN
+    EXECUTE format('CREATE ROLE rrfs_gateway LOGIN PASSWORD %L', :'gateway_pw');
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rrfs_indexer') THEN
+    EXECUTE format('CREATE ROLE rrfs_indexer LOGIN PASSWORD %L', :'indexer_pw');
+  END IF;
+END $$;
+CREATE SCHEMA IF NOT EXISTS rrfs AUTHORIZATION rrfs_migrator;
+ALTER ROLE rrfs_migrator SET search_path = rrfs;
+ALTER ROLE rrfs_gateway  SET search_path = rrfs;
+ALTER ROLE rrfs_indexer  SET search_path = rrfs;
+SQL
 
-   ```shell
-   set -a && . ./.env && set +a
-   docker compose --env-file .env -f infra/compose.yaml exec -T postgres \
-     psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
-     -v migrator_pw="$RRFS_MIGRATOR_PASSWORD" \
-     -v gateway_pw="$RRFS_GATEWAY_PASSWORD" \
-     -v indexer_pw="$RRFS_INDEXER_PASSWORD" <<'SQL'
-   DO $$
-   BEGIN
-     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rrfs_migrator') THEN
-       EXECUTE format('CREATE ROLE rrfs_migrator LOGIN PASSWORD %L', :'migrator_pw');
-     END IF;
-     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rrfs_gateway') THEN
-       EXECUTE format('CREATE ROLE rrfs_gateway LOGIN PASSWORD %L', :'gateway_pw');
-     END IF;
-     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rrfs_indexer') THEN
-       EXECUTE format('CREATE ROLE rrfs_indexer LOGIN PASSWORD %L', :'indexer_pw');
-     END IF;
-   END $$;
-   CREATE SCHEMA IF NOT EXISTS rrfs AUTHORIZATION rrfs_migrator;
-   ALTER ROLE rrfs_migrator SET search_path = rrfs;
-   ALTER ROLE rrfs_gateway  SET search_path = rrfs;
-   ALTER ROLE rrfs_indexer  SET search_path = rrfs;
-   SQL
-   ```
+# 2. Apply migrations 0001–0007 as rrfs_migrator
+DATABASE_URL="postgres://rrfs_migrator:${RRFS_MIGRATOR_PASSWORD}@127.0.0.1:5432/${POSTGRES_DB}" \
+  ./target/debug/rrds-migrate run
 
-2. Run migrations `0001`–`0007` using `rrds-migrate` as `rrfs_migrator`:
+# 3. Apply least-privilege RBAC grants (infra/postgres/init-roles.sql)
+docker compose --env-file .env -f infra/compose.yaml exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+  -c "SET search_path = rrfs;" \
+  -f - < infra/postgres/init-roles.sql
+```
 
-   ```shell
-   DATABASE_URL="postgres://rrfs_migrator:${RRFS_MIGRATOR_PASSWORD}@127.0.0.1:5432/${POSTGRES_DB}" \
-     ./target/debug/rrds-migrate run
-   ```
+**`[Terminal 3 — Alice & Admin/Safe]`** *(Safe to run on every demo — proves read-only migration verification)*
+```shell
+set -a && . ./.env && set +a
+DATABASE_URL="postgres://rrfs_indexer:${RRFS_INDEXER_PASSWORD}@127.0.0.1:5432/${POSTGRES_DB}" \
+  ./target/debug/rrds-migrate verify
+DATABASE_URL="postgres://rrfs_gateway:${RRFS_GATEWAY_PASSWORD}@127.0.0.1:5432/${POSTGRES_DB}" \
+  ./target/debug/rrds-migrate verify
+```
 
-3. Apply least-privilege grants via [`infra/postgres/init-roles.sql`](infra/postgres/init-roles.sql):
-
-   ```shell
-   docker compose --env-file .env -f infra/compose.yaml exec -T postgres \
-     psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
-     -c "SET search_path = rrfs;" \
-     -f - < infra/postgres/init-roles.sql
-   ```
-
-4. Confirm both runtime roles pass read-only migration verification (zero DDL
-   privileges required):
-
-   ```shell
-   DATABASE_URL="postgres://rrfs_indexer:${RRFS_INDEXER_PASSWORD}@127.0.0.1:5432/${POSTGRES_DB}" \
-     ./target/debug/rrds-migrate verify
-   DATABASE_URL="postgres://rrfs_gateway:${RRFS_GATEWAY_PASSWORD}@127.0.0.1:5432/${POSTGRES_DB}" \
-     ./target/debug/rrds-migrate verify
-   ```
+**What this establishes:** Both runtime services validate exact SHA-384
+migration checksums (`0001`–`0007`) against `_sqlx_migrations` using read-only
+role credentials with **zero** DDL privileges.
 
 ### 2.3 Permissioned 4-Validator + 1-RPC Hyperledger Besu `26.11.0` QBFT Network
 
-Prepare the QBFT genesis/validator identities once, start the 5-node local Besu
-network, and run the verifier:
-
+**`[Terminal 3 — Alice & Admin/Safe]`**
 ```shell
+# First-time only (refuses to overwrite existing validator keys/genesis):
 sh infra/besu-qbft/prepare.sh
+
+# Start (or ensure running) all 4 QBFT validators + 1 non-validator RPC node:
 docker compose --env-file .env -f infra/besu-qbft/compose.yaml up -d
+```
+
+### 2.4 Verify All 10 Containers & Infrastructure Health *(Great Live Opening Check)*
+
+**`[Terminal 3 — Alice & Admin/Safe]`**
+```shell
+# 1. Confirm all 10 containers (5 storage/DB + 5 Besu QBFT) are up
+docker ps --format "table {{.Names}}\t{{.Status}}"
+
+# 2. Verify private 2-peer Kubo/IPFS Cluster quorum (RRDS UnixFS profile)
+sh infra/ipfs-cluster/verify.sh
+
+# 3. Verify 4 QBFT validators sealing deterministic blocks via the RPC-only node
 sh infra/besu-qbft/verify.sh
 ```
 
 Expected output:
+- `docker ps` shows `postgres`, `kubo`, `kubo2`, `cluster1`, `cluster2`, `validator1`–`validator4`, and `rpcnode` all `Up`.
+- `infra/ipfs-cluster/verify.sh` prints `rrfs-cluster-1 : PINNED` and `rrfs-cluster-2 : PINNED` (`Attempts: 0`) and confirms retrieval from both `kubo` and `kubo2`.
+- `infra/besu-qbft/verify.sh` prints `chainId=1337`, `rpcPeerCount=4`, `qbftCommittedBlock=<N>`, `validatorCount=4`.
 
-```text
-chainId=1337
-rpcPeerCount=4
-qbftCommittedBlock=<N>
-validatorCount=4
-```
+**What this establishes:** Proves the private IPFS swarm replicates across 2
+independent Cluster peers (with public HTTP gateway disabled) and the 4-node
+Besu QBFT quorum (`N = 4 >= 3f + 1`) is actively sealing finalized blocks behind
+a hardened non-validator RPC node.
 
 ---
 
-## 3. Organization, Node, & Block Validation
+## 3. Organization, Node, Block, & Safe Governance Validation
 
-### 3.1 Verify QBFT Consensus, Validators, & Finalized Block Production
+### 3.1 Inspect Live QBFT Consensus & Block Sealing *(Optional Technical Deep Dive)*
 
-Query the non-validator RPC node (`127.0.0.1:8545`) directly to demonstrate
-that 4 independent validator keys are sealing deterministic QBFT-finalized
-blocks (`N >= 3f + 1`, tolerating 1 Byzantine/offline validator):
-
+**`[Terminal 3 — Alice & Admin/Safe]`**
 ```shell
-# 1. Confirm permissioned chain ID (0x539 == 1337) and RPC peer count (>= 3)
+# Confirm chain ID (0x539 = 1337) and 4 active QBFT validators
 curl -sS -X POST http://127.0.0.1:8545 -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}' && echo
 curl -sS -X POST http://127.0.0.1:8545 -H 'Content-Type: application/json' \
-  -d '{"jsonrpc":"2.0","id":2,"method":"net_peerCount","params":[]}' && echo
+  -d '{"jsonrpc":"2.0","id":2,"method":"qbft_getValidatorsByBlockNumber","params":["latest"]}' && echo
 
-# 2. List the 4 active QBFT validators at the latest committed block
+# Confirm block height advances with QBFT RLP commit seals in extraData
 curl -sS -X POST http://127.0.0.1:8545 -H 'Content-Type: application/json' \
-  -d '{"jsonrpc":"2.0","id":3,"method":"qbft_getValidatorsByBlockNumber","params":["latest"]}' && echo
-
-# 3. Inspect two consecutive committed blocks (Besu QBFT blocks are immediately final)
-curl -sS -X POST http://127.0.0.1:8545 -H 'Content-Type: application/json' \
-  -d '{"jsonrpc":"2.0","id":4,"method":"eth_blockNumber","params":[]}' && echo
-sleep 3
-curl -sS -X POST http://127.0.0.1:8545 -H 'Content-Type: application/json' \
-  -d '{"jsonrpc":"2.0","id":5,"method":"eth_getBlockByNumber","params":["latest",false]}' \
+  -d '{"jsonrpc":"2.0","id":3,"method":"eth_getBlockByNumber","params":["latest",false]}' \
   | python3 -c 'import json,sys; b=json.load(sys.stdin)["result"]; print(f"block={int(b[\"number\"],16)} hash={b[\"hash\"]} parent={b[\"parentHash\"]} extraDataLen={len(b[\"extraData\"])}")'
 ```
 
-Verify that:
-- `qbft_getValidatorsByBlockNumber` returns exactly 4 distinct validator addresses.
-- `eth_blockNumber` advances steadily and `extraData` carries the QBFT RLP
-  round/commit seals.
-- Validators do not expose public JSON-RPC ports; only `rpcnode` serves
-  `127.0.0.1:8545`.
+**What this establishes:** Demonstrates real Byzantine fault-tolerant block
+production (instant deterministic finality with QBFT commit seals in
+`extraData`) and confirms JSON-RPC is served strictly by the non-validator
+`rpcnode` (`127.0.0.1:8545`), never by validators.
 
-### 3.2 Deploy Audited Safe v1.4.1 (`2-of-3`) Governance & Core Contracts
+### 3.2 Deploy (First-Time Only) or Verify Audited Safe v1.4.1 (`2-of-3`) Governance & Contracts
 
-`contracts/scripts/besu-bootstrap.mjs` deploys real audited
-`@safe-global/safe-contracts@1.4.1` (`Safe` singleton, `SafeProxyFactory`,
-`CompatibilityFallbackHandler`), three independent `2-of-3` Safe proxies
-(`consortiumSafe`, `emergencySafe`, `organizationSafe`),
-`RrdsTimelockController` (`minDelay = 86,400s`), `AccessGovernance`,
-and `FileRegistry`, storing local dev keys exclusively in git-ignored
-`contracts/secrets/besu-dev-accounts.json` (`0600`):
+> **Repeat Demos — STOP & READ:** If contracts are already deployed and
+> activated, **skip `init-dev-accounts`, `deploy`, `schedule`, and `execute`**
+> and run **ONLY `status`** below.
 
+**`[Terminal 3 — Alice & Admin/Safe]`** *(First-time fresh chain ONLY)*
 ```shell
-# 1. Generate local dev deployer/relayer keys + 3x3 Safe owner sets (idempotent)
 node contracts/scripts/besu-bootstrap.mjs init-dev-accounts
-
-# 2. Deploy Safe v1.4.1 proxies + Timelock + AccessGovernance + FileRegistry
 node contracts/scripts/besu-bootstrap.mjs deploy
-
-# 3. Schedule activation batch via 2-of-3 consortiumSafe.execTransaction:
-#    - Grant FILE_REGISTRY_ROLE to FileRegistry
-#    - Register demo organization (authority = 2-of-3 organizationSafe)
 node contracts/scripts/besu-bootstrap.mjs schedule
+# Wait 24 hours (86,400s non-bypassable RrdsTimelockController delay), then:
+node contracts/scripts/besu-bootstrap.mjs execute
+```
 
-# 4. Inspect live on-chain governance invariants and timelock readiness
+**`[Terminal 3 — Alice & Admin/Safe]`** *(Run on EVERY demo to prove live Safe governance)*
+```shell
 node contracts/scripts/besu-bootstrap.mjs status
 ```
 
-> **Real 24-Hour Timelock Enforcement:**
-> `RrdsTimelockController` enforces a non-bypassable `86,400`-second (24-hour)
-> minimum delay. After `readyAtUtc` reported by `status`, execute the scheduled
-> batch (any account may call `execute` because `EXECUTOR_ROLE` is open):
->
-> ```shell
-> node contracts/scripts/besu-bootstrap.mjs execute
-> node contracts/scripts/besu-bootstrap.mjs status
-> ```
+Point out these verified on-chain lines to your audience:
+- `consortiumSafe`, `emergencySafe`, and `organizationSafe` each report **`threshold=2`** (real `@safe-global/safe-contracts@1.4.1` `2-of-3` proxies, not single-key EOAs).
+- `timelock.minDelay: 86400s` (24-hour consortium delay) and `activationBatch state: done=true`.
+- `deployer admin bypass: timelock=false, governance=false` (zero single-admin backdoor).
+- `FILE_REGISTRY_ROLE live: true` and `demoOrg authority` equals `organizationSafe`.
 
-Confirm the following security invariants in `status` output:
-- `consortiumSafe`, `emergencySafe`, and `organizationSafe` each show `threshold=2`
-- `timelock.minDelay: 86400s`
-- `deployer admin bypass: timelock=false, governance=false`
-- `timelock is gov admin: true`
-- `emergencySafe suspender: true`
-- `FILE_REGISTRY_ROLE live: true`
-- `demoOrg authority: <organizationSafe address>`
+**What this establishes:** Proves separation of governance powers on-chain:
+no deployer or EOA holds admin authority, consortium changes require a 24-hour
+timelock, `emergencySafe` can only suspend, and `organizationSafe` governs
+members, folders, and file ACLs.
 
 ### 3.3 Enroll Demo Members (Alice & Bob) via `2-of-3` `organizationSafe`
 
-Enroll Alice (default) and Bob via `2-of-3` `organizationSafe` using each
-member's own EIP-712 `MemberKeyProof` (saved to git-ignored
-`contracts/secrets/besu-dev-member.json` and
-`contracts/secrets/besu-dev-member-bob.json`, mode `0600`):
-
+**`[Terminal 3 — Alice & Admin/Safe]`** *(Idempotent — safe to run on every demo; prints "already active" if enrolled)*
 ```shell
 node contracts/scripts/besu-bootstrap.mjs register-member
 node contracts/scripts/besu-bootstrap.mjs register-member bob
 ```
 
-Record Bob's `memberId` from the output (or load it cleanly in Section 6):
-
-```shell
-BOB_MEMBER_ID="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("contracts/secrets/besu-dev-member-bob.json","utf8")).memberId)')"
-echo "BOB_MEMBER_ID=$BOB_MEMBER_ID"
-```
+**What this establishes:** Each member is onboarded through a real `2-of-3`
+`organizationSafe.execTransaction` call accompanied by the member's own EIP-712
+`MemberKeyProof` (cryptographic proof of possession of their `secp256k1`
+signing key and `X25519` encryption public key). Dev keys are stored with mode
+`0600` in git-ignored `contracts/secrets/besu-dev-member*.json`.
 
 ---
 
 ## 4. Start Indexer & Gateway (Least-Privilege Runtime)
 
-Load the deployed contract addresses from
-`contracts/ignition/deployments/chain-1337/deployed_addresses.json` and note
-the deployment block height from `bootstrap-state.json` (used for
-`INDEXER_START_BLOCK`).
+*(If Terminal 1 and Terminal 2 are already running from earlier, skip straight to Section 5.)*
 
-### Terminal 1 — Start the Event Indexer (`rrfs_indexer`)
+### `[Terminal 1 — Indexer]` Start the Event Indexer (`rrfs_indexer`)
 
 ```shell
 set -a && . ./.env && set +a
@@ -309,14 +320,15 @@ export DATABASE_MIGRATION_MODE=verify
 ./target/debug/indexer
 ```
 
-The indexer polls QBFT-committed blocks from `INDEXER_START_BLOCK`, decodes
-`RrdsTimelockController`, `AccessGovernance`, and `FileRegistry` logs, writes
-immutable raw events into `rrfs.indexed_contract_events`, and projects
-informational browsing tables (`organizations_projection`, `members_projection`,
-`files_projection`, `versions_projection`, `access_projection`,
-`historical_read_access_projection`, `envelope_sets_projection`).
+*(Leave Terminal 1 running. If an older checkpoint mismatch ever appears after a
+prior chain/DB change, start once with `./target/debug/indexer --reindex-from-chain`
+— this safely rebuilds derived projections without touching `gateway_audit_events`.)*
 
-### Terminal 2 — Start the Organization Gateway (`rrfs_gateway`)
+**What this establishes:** The indexer connects with `rrfs_indexer` (zero access
+to `gateway_*` tables) and `DATABASE_MIGRATION_MODE=verify`, polling finalized
+Besu logs into rebuildable informational PostgreSQL projections.
+
+### `[Terminal 2 — Gateway]` Start the Organization Gateway (`rrfs_gateway`)
 
 ```shell
 set -a && . ./.env && set +a
@@ -345,22 +357,27 @@ export MIN_PIN_REPLICAS=2
 ./target/debug/gateway
 ```
 
-Expected startup log: `gateway listening on 127.0.0.1:8080`.
-Background tasks started automatically inside the gateway:
-- **`StorageHealthMonitor`:** periodically checks Kubo & IPFS Cluster health (`GATEWAY_STORAGE_HEALTH_INTERVAL_SECONDS`).
-- **`OrphanBlobCleaner`:** safely unpins (`DELETE /pins/{cid}`) unreferenced uploaded blobs past `ORPHAN_RETENTION_SECONDS` only after confirming no pending/confirmed `gateway_relayed_transactions` row references the CID.
+Wait for `gateway listening on 127.0.0.1:8080` and leave Terminal 2 open so the
+audience can observe structured JSON HTTP logs (`requestId`, `status`,
+`latencyMs`) in real time.
+
+**What this establishes:** The gateway starts with `rrfs_gateway` (read-only on
+projections, append-only on `gateway_audit_events`), `DATABASE_MIGRATION_MODE=verify`,
+multi-budget PostgreSQL rate limiting, `PendingTransactionReconciler`,
+`OrphanBlobCleaner`, and `StorageHealthMonitor`.
 
 ---
 
-## 5. User Commands, Subsequent Indexing, Downloading, & Recovery
+## 5. User Commands, Indexing, Downloading, & Ransomware Recovery
 
-Open **Terminal 3 (Alice — User Endpoint)** and load Alice's dev keys without
-echoing secrets:
+### 5.1 Configure Alice's Endpoint, Inspect Identity, & Authenticate (EIP-712 Login)
 
+**`[Terminal 3 — Alice & Admin/Safe]`**
 ```shell
 eval "$(node -e '
 const d = JSON.parse(require("fs").readFileSync("contracts/ignition/deployments/chain-1337/deployed_addresses.json","utf8"));
 const m = JSON.parse(require("fs").readFileSync("contracts/secrets/besu-dev-member.json","utf8"));
+const b = JSON.parse(require("fs").readFileSync("contracts/secrets/besu-dev-member-bob.json","utf8"));
 console.log(`export CONTRACT_ACCESS_GOVERNANCE_ADDRESS=${d["RrdsDeployment#AccessGovernance"]}`);
 console.log(`export CONTRACT_FILE_REGISTRY_ADDRESS=${d["RrdsDeployment#FileRegistry"]}`);
 console.log(`export RRDS_DEV_MEMBER_ID=${m.memberId}`);
@@ -368,35 +385,31 @@ console.log(`export RRDS_DEV_SIGNING_KEY=${m.signingPrivateKey}`);
 console.log(`export RRDS_DEV_ENCRYPTION_SEED=${m.encryptionSeed}`);
 console.log(`export RRDS_DEV_SIGNING_KEY_VERSION=${m.signingKeyVersion}`);
 console.log(`export RRDS_DEV_ENCRYPTION_KEY_VERSION=${m.encryptionKeyVersion}`);
+console.log(`export BOB_MEMBER_ID=${b.memberId}`);
 ')"
 export GATEWAY_URL=http://127.0.0.1:8080
 export GATEWAY_AUDIENCE=rrds-local
 export BESU_CHAIN_ID=1337
 export RRDS_ALLOW_UNSAFE_DEV_CUSTODY=true
 export RRDS_SESSION_FILE=/tmp/rrds-alice.session
-```
 
-### 5.1 Health, Contract-Backed Identity Lookup, & EIP-712 Login
-
-```shell
 ./target/debug/cli health
 ./target/debug/cli identity "$RRDS_DEV_MEMBER_ID"
 ./target/debug/cli login --session-file "$RRDS_SESSION_FILE"
 ./target/debug/cli whoami
 ```
 
-What to highlight:
-- `identity` queries `AccessGovernance` directly via Besu `eth_call` at the
-  finalized block (never trusting the indexer for auth/keys).
-- `login` completes the one-time EIP-712 `LoginChallenge` handshake and saves
-  the bearer token with `0600` atomic permissions.
+> **Session TTL Tip:** Bearer sessions expire automatically after **15 minutes**
+> (`GATEWAY_SESSION_TTL_SECONDS=900`). If Alice or Bob ever gets `operation is not authorized`
+> after a pause in Q&A, simply re-run `./target/debug/cli login --session-file "$RRDS_SESSION_FILE"`.
 
-### 5.2 Logical Folder Creation (`2-of-3` Safe), Encrypted Upload (V1), & Storage Verification
+**What this establishes:**
+- `identity` queries `AccessGovernance` directly via pinned Besu `eth_call` (proving identity/key resolution never trusts the indexer).
+- `login` executes the one-time EIP-712 `LoginChallenge` handshake (replays blocked atomically in PostgreSQL), stores only `keccak256(token)` server-side, writes the bearer token to `/tmp/rrds-alice.session` with mode `0600`, and records an `auth.session` audit entry.
 
-Optionally demonstrate Safe-governed logical folder creation before uploading
-so files can be browsed inside a nested folder hierarchy (`cli ls` and
-`cli ls --folder <folderId>`):
+### 5.2 Safe-Governed Nested Folders, Client-Side Encrypted Upload (V1), & 2-Peer Pin Proof
 
+**`[Terminal 3 — Alice & Admin/Safe]`**
 ```shell
 # Create a root folder ("Finance") and nested child folder ("Q4") via 2-of-3 organizationSafe
 FOLDER_OUT="$(node contracts/scripts/besu-bootstrap.mjs create-folder "Finance")"
@@ -406,11 +419,8 @@ FINANCE_FOLDER_ID="$(printf '%s\n' "$FOLDER_OUT" | sed -n 's/.*folderId:[[:space
 CHILD_OUT="$(node contracts/scripts/besu-bootstrap.mjs create-folder "Q4" "$FINANCE_FOLDER_ID")"
 echo "$CHILD_OUT"
 Q4_FOLDER_ID="$(printf '%s\n' "$CHILD_OUT" | sed -n 's/.*folderId:[[:space:]]*\(0x[0-9a-f]\{64\}\).*/\1/p')"
-```
 
-Now encrypt and upload V1 (omit `--folder "$Q4_FOLDER_ID"` to upload to root):
-
-```shell
+# Create clean V1 payload and encrypt/pin/commit via Alice's CLI
 DEMO_DIR="$(mktemp -d /tmp/rrds-walkthrough.XXXXXX)"
 printf 'Confidential Q4 financial ledger — clean V1 (%s)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$DEMO_DIR/ledger-v1.txt"
 
@@ -420,31 +430,37 @@ echo "$UPLOAD_OUT"
 FILE_ID="$(printf '%s\n' "$UPLOAD_OUT" | sed -n 's/.*fileId=\(0x[0-9a-f]\{64\}\).*/\1/p')"
 CONTENT_CID="$(printf '%s\n' "$UPLOAD_OUT" | sed -n 's/.*contentCid=\([^ ]*\).*/\1/p')"
 TX_HASH="$(printf '%s\n' "$UPLOAD_OUT" | sed -n 's/.*tx=\(0x[0-9a-f]\{64\}\).*/\1/p')"
+
+# Print copy-paste line for Terminal 4 (Bob) later:
+printf '\n>>> Copy for Terminal 4 (Bob): export FILE_ID=%s\n\n' "$FILE_ID"
 ```
 
-What happened end-to-end:
-1. **Endpoint (`apps/cli`):** generated a fresh 256-bit DEK, encrypted `ledger-v1.txt` in 1 MiB AES-256-GCM chunks, wrapped the DEK via RFC 9180 HPKE (`X25519 / HKDF-SHA256 / AES-256-GCM`) for Alice, and packed deterministic CARv1 streams.
-2. **Gateway + IPFS Cluster:** validated the CARv1 structure, pinned both the content CID and envelope-set CID across **2 distinct Cluster peers** (`contentReplicas=2 envelopeReplicas=2`) **before** relaying any chain transaction.
-3. **Gateway Relayer + Besu:** submitted Alice's EIP-712-signed `CreateFile` request to `FileRegistry.createFile(...)`, waited for QBFT finality, persisted the receipt in `gateway_relayed_transactions`, and returned `tx` and `block`.
+Now verify 2-peer Cluster pinning and persistent relayed-transaction
+reconciliation:
 
-Verify 2-peer Cluster pinning and persistent transaction reconciliation:
-
+**`[Terminal 3 — Alice & Admin/Safe]`**
 ```shell
-# Confirm both Cluster peers hold the pinned encrypted content CID
+# 1. Confirm both IPFS Cluster peers hold the pinned encrypted content CID
 docker compose --env-file .env -f infra/compose.yaml exec -T cluster1 sh -ec '
   pw=$(cat /run/secrets/cluster-api-password)
   ipfs-cluster-ctl --host /ip4/127.0.0.1/tcp/9094 --basic-auth "rrfs-admin:$pw" --force-http status "$1"
 ' sh "$CONTENT_CID"
 
-# Confirm persistent relayed-transaction reconciliation via authenticated gateway API
+# 2. Confirm persistent transaction reconciliation via authenticated gateway API
 curl -sS -H "Authorization: Bearer $(cat "$RRDS_SESSION_FILE")" \
   "$GATEWAY_URL/v1/transactions/$TX_HASH" && echo
 ```
 
-### 5.3 Verify Subsequent Indexing (`ls`, `history`, & PostgreSQL Projections)
+**What this establishes:**
+1. **Zero plaintext leaves the endpoint:** `cli upload` generates a fresh 256-bit DEK, encrypts with AES-256-GCM (1 MiB chunks, context-bound AAD), wraps the DEK for Alice via RFC 9180 HPKE (`X25519`), and stages only ciphertext packages (`RRDSPKG1`).
+2. **Pin-before-commit quorum:** Gateway verifies Alice's active on-chain identity, pins both `contentCid` and `envelopeSetCid` across `2` distinct Cluster peers (`contentReplicas=2 envelopeReplicas=2`), and **only then** relays Alice's EIP-712 `VersionAppend` to `FileRegistry.createFile`.
+3. **Crash-safe reconciliation:** `GET /v1/transactions/$TX_HASH` proves the relayed tx receipt is durably tracked in `gateway_relayed_transactions` (and returns `404` to any other member).
 
-Wait ~1–2 seconds for the indexer poll interval, then query indexed views:
+### 5.3 Verify Indexing (`ls`, Nested Folders, & `history`)
 
+Wait ~1–2 seconds for Terminal 1's poll tick, then browse indexed projections:
+
+**`[Terminal 3 — Alice & Admin/Safe]`**
 ```shell
 ./target/debug/cli ls
 ./target/debug/cli ls --folder "$FINANCE_FOLDER_ID"
@@ -452,97 +468,69 @@ Wait ~1–2 seconds for the indexer poll interval, then query indexed views:
 ./target/debug/cli history "$FILE_ID"
 ```
 
-Verify in the output:
-- `ls` shows `finalizedBlock=<B> indexedBlock=Some(<B>) authoritative=false`
-  (explicitly flagging that indexed listings are informational only).
-- `history` displays `v1` with `manifest`, `parent=0x0000...`, `contentCid`,
-  `envCid (rev 1)`, and `historicalRead=false`.
+**What this establishes:** Demonstrates that `services/indexer` automatically
+ingested `FolderCreated`, `FileCreated`, `VersionAppended`, and
+`EnvelopeSetInitialized` into PostgreSQL. Point out `authoritative=false` on
+`ls` — proving PostgreSQL is strictly informational and never makes access
+decisions.
 
-### 5.4 Download & Byte-for-Byte Verification (V1)
+### 5.4 Zero-Write Authorized Download & Byte-for-Byte Verification (V1)
 
+**`[Terminal 3 — Alice & Admin/Safe]`**
 ```shell
 ./target/debug/cli download "$FILE_ID" 1 "$DEMO_DIR/downloaded-v1.txt"
 cmp -s "$DEMO_DIR/ledger-v1.txt" "$DEMO_DIR/downloaded-v1.txt" && echo "V1 plaintext verified byte-for-byte"
 ```
 
-What happened during download:
-- CLI signed an EIP-712 `AccessLookup` request.
-- Gateway verified Alice's active membership, key status, and `AccessGovernance.canReadVersion(...)` directly against Besu `eth_call` at the finalized block.
-- CLI downloaded the envelope set and encrypted CARv1 package, verified every CID and the canonical `manifestHash`, unwrapped the DEK via HPKE, decrypted all chunks with AES-256-GCM, and atomically wrote `downloaded-v1.txt`.
+**What this establishes:** Routine reads submit **zero blockchain transactions**.
+The client signs an EIP-712 `AccessLookup`, gateway checks live Besu ACLs and
+commits a fail-closed PostgreSQL audit row before streaming CARv1 ciphertext,
+the client verifies every SHA-256 CID and `manifestHash` **before** unwrapping
+the DEK, runs the advisory post-decryption scanner (`scan=clean`), and writes
+the verified file atomically (`0600` temp + `fsync` + `rename`).
 
-### 5.5 Simulate Ransomware / Malware V2 (Advisory Post-Decryption Flag) & Append-Only Recovery (V3)
+### 5.5 Ransomware Simulation (EICAR V2), Advisory Scanner Warning, & Append-Only Recovery (V3)
 
-Upload a corrupted V2 containing the harmless standard EICAR antivirus test
-vector (simulating a compromised endpoint overwriting a clean file with a
-suspicious payload):
-
+**`[Terminal 3 — Alice & Admin/Safe]`**
 ```shell
+# 1. Simulate ransomware / malware overwriting V1 with corrupted V2 (includes harmless EICAR test vector)
 printf 'RANSOMWARE_ENCRYPTED_GARBAGE_V2\nX5O!P%%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*\n' > "$DEMO_DIR/ledger-v2-corrupted.txt"
 ./target/debug/cli modify "$FILE_ID" "$DEMO_DIR/ledger-v2-corrupted.txt"
 ./target/debug/cli history "$FILE_ID"
-```
 
-Demonstrate the **advisory post-decryption malware scanner**: downloading V2
-succeeds and saves the file (opening is **not** disabled), while flagging
-`scan=flagged` and printing a prominent warning notifying the user of the risk
-before they open it:
-
-```shell
+# 2. Download V2 -> advisory post-decryption scanner flags risk WITHOUT blocking open!
 ./target/debug/cli download "$FILE_ID" 2 "$DEMO_DIR/downloaded-v2-flagged.txt"
-```
 
-Now demonstrate the **historical access invariant**: once V2 becomes head, V1 is
-a historical version (`1 < 2`). Attempting `./target/debug/cli restore "$FILE_ID" 1`
-or `./target/debug/cli download "$FILE_ID" 1 ...` fails closed (`401 unauthorized`)
-until `2-of-3` `organizationSafe` grants explicit version-scoped historical Read
-access (`AccessGovernance.setHistoricalReadAccess`):
-
-```shell
-# Expected to fail closed before Safe historical Read grant
+# 3. Historical access guard: V1 (< head V2) MUST fail closed before explicit Safe grant
 ./target/debug/cli restore "$FILE_ID" 1 || echo "Confirmed: historical V1 restore denied before Safe grant"
 
-# Grant version-scoped historical Read on V1 for Alice via 2-of-3 organizationSafe
+# 4. 2-of-3 organizationSafe grants Alice version-scoped historical Read on V1
 node contracts/scripts/besu-bootstrap.mjs grant-historical-read "$FILE_ID" 1 "$RRDS_DEV_MEMBER_ID" "demo-hist-v1"
-```
 
-Now execute append-only recovery and verify clean V3 matches V1 byte-for-byte
-(`scan=clean`):
-
-```shell
+# 5. Execute append-only recovery (V1 -> brand-new head V3 under a fresh DEK)
 ./target/debug/cli restore "$FILE_ID" 1
 ./target/debug/cli history "$FILE_ID"
 ./target/debug/cli download "$FILE_ID" 3 "$DEMO_DIR/recovered-v3.txt"
 cmp -s "$DEMO_DIR/ledger-v1.txt" "$DEMO_DIR/recovered-v3.txt" && echo "V3 recovery matches clean V1 byte-for-byte"
 ```
 
-What to highlight:
-- V2 (the ransomware artifact) is **never deleted** — it remains in the
-  immutable version chain for forensic audit.
-- V3 is a brand-new head version encrypted under a **fresh DEK**, linked to V2
-  as its linear parent, carrying `restoredFromVersion=1`, and audited
-  distinctly as `file.version_restore`.
+**What this establishes:**
+- **Advisory post-decryption scanning:** Downloading V2 prints `scan=flagged` and a prominent `WARNING: ... eicar_test_signature_detected` alert notifying the user of risk while still saving the file.
+- **Historical isolation:** Once V2 is head, old version V1 is locked until `2-of-3` `organizationSafe` executes `setHistoricalReadAccess`.
+- **Immutable append-only recovery:** Ransomware V2 is **never deleted** (preserved for forensic audit); V3 is a brand-new version encrypted with a fresh DEK, linked to V2 as parent, matching clean V1 byte-for-byte (`scan=clean`), and audited distinctly as `file.version_restore` (`restoredFromVersion=1`).
 
 ---
 
-## 6. ACL Changes, Relayed Envelope Sharing, & Revocation
+## 6. Safe-Governed ACLs, Zero-Re-Encryption Sharing, & Revocation
 
-This section demonstrates **separation of governance from cryptography**:
-- Only the file's `READ_ACL_POLICY` Safe (`2-of-3` `organizationSafe`) can
-  grant or revoke Read permissions on-chain.
-- An authorized member (Alice) can then share cryptographic access to an
-  existing version with an already-authorized recipient (Bob) via a
-  member-signed relayed envelope-set update
-  (`POST /v1/files/{fileId}/versions/{version}/envelopes`) **without**
-  re-encrypting the ciphertext and **without** being able to grant ACLs.
+This section proves **separation of governance from cryptography**: only
+`2-of-3` `organizationSafe` can mutate ACLs, while an authorized reader (Alice)
+can wrap the DEK for Bob (`cli share`) without re-encrypting the file and
+without being able to grant ACLs.
 
-Assume Bob is enrolled under the demo organization with `BOB_MEMBER_ID` (from
-Section 3.3).
+### 6.1 Negative Check — Bob Denied Before Safe Read ACL
 
-### 6.1 Negative Check — Unauthorized Actor Cannot Share or Download Before Safe Read ACL
-
-Open **Terminal 4 (Bob — Second User Endpoint)** and load Bob's dev keys +
-authenticate Bob via EIP-712 login:
-
+**`[Terminal 4 — Bob]`** *(Paste the actual `export FILE_ID=0x...` printed in Section 5.2!)*
 ```shell
 eval "$(node -e '
 const d = JSON.parse(require("fs").readFileSync("contracts/ignition/deployments/chain-1337/deployed_addresses.json","utf8"));
@@ -560,112 +548,105 @@ export GATEWAY_AUDIENCE=rrds-local
 export BESU_CHAIN_ID=1337
 export RRDS_ALLOW_UNSAFE_DEV_CUSTODY=true
 export RRDS_SESSION_FILE=/tmp/rrds-bob.session
-export FILE_ID="<paste FILE_ID from Terminal 3>"
+export FILE_ID=<paste actual 0x... FILE_ID from Terminal 3>
 
 ./target/debug/cli login --session-file "$RRDS_SESSION_FILE"
 
 # Expected to fail closed (Bob lacks on-chain Read ACL)
 ./target/debug/cli download "$FILE_ID" 3 /tmp/bob-denied.bin \
-  || echo "Confirmed fail-closed without Safe Read ACL"
+  || echo "Confirmed: Bob denied without Safe Read ACL"
 ```
 
-### 6.2 Safe-Governed Read ACL Grant (`2-of-3` `organizationSafe`)
+**What this establishes:** Authenticating as an active organization member does
+**not** grant file access; live Besu `hasReadAccess` fails closed (`401`).
 
-Execute `AccessGovernance.setFilePermission(fileId, bobMemberId, Read, true, proposalId)`
-through the `2-of-3` `organizationSafe` proxy:
+### 6.2 Safe Read ACL Grant + Alice's Zero-Re-Encryption Share (`cli share`)
 
+**`[Terminal 3 — Alice & Admin/Safe]`** *(Both `$FILE_ID` and `$BOB_MEMBER_ID` are already set here!)*
 ```shell
+# 1. Governance plane: 2-of-3 organizationSafe grants Bob file-level Read ACL
 node contracts/scripts/besu-bootstrap.mjs grant-read "$FILE_ID" "$BOB_MEMBER_ID" "demo-grant-bob-read"
-```
 
-*(Note: File-level Read covers the current head and future versions. To share an
-older version `< currentVersion`, `organizationSafe` must additionally call
-`AccessGovernance.setHistoricalReadAccess(fileId, version, bobMemberId, true, proposalId)`.)*
-
-### 6.3 Member-Signed Relayed Envelope Update (`cli share`)
-
-Alice now adds an HPKE key envelope for Bob to head version V3:
-
-```shell
+# 2. Cryptographic plane: Alice wraps V3's DEK for Bob without re-encrypting ciphertext
 ./target/debug/cli share "$FILE_ID" 3 "$BOB_MEMBER_ID"
 ./target/debug/cli history "$FILE_ID"
 ```
 
-Verify in `history` output that V3's `contentCid` is **unchanged**, while
-`envCid` has advanced to **`(rev 2)`** (indexed from `EnvelopeSetUpdated`).
+**What this establishes:** Look at `history` for `v3`: `contentCid` is
+**completely unchanged**, while `envCid` advanced to **`(rev 2)`** (emitting
+`EnvelopeSetUpdated` on Besu without mutating any ACL mapping).
 
-### 6.4 Recipient Download & Verification (Bob)
+### 6.3 Bob Downloads & Decrypts Shared V3 Byte-for-Byte
 
-In **Terminal 4 (Bob)**, download and verify shared V3 byte-for-byte:
-
+**`[Terminal 4 — Bob]`**
 ```shell
 ./target/debug/cli download "$FILE_ID" 3 /tmp/bob-v3.txt
+cat /tmp/bob-v3.txt
+```
+
+**`[Terminal 3 — Alice & Admin/Safe]`**
+```shell
 cmp -s "$DEMO_DIR/ledger-v1.txt" /tmp/bob-v3.txt && echo "Bob decrypted shared V3 byte-for-byte"
 ```
 
-### 6.5 Safe-Governed Read Revocation & Forward Key Isolation
+**What this establishes:** Bob independently passed all three decryption gates:
+live Besu Read ACL, fail-closed PostgreSQL audit commit, and HPKE unwrap using
+Bob's own X25519 key.
 
-Revoke Bob's Read permission through the `2-of-3` `organizationSafe`:
+### 6.4 Safe Revocation, Immediate Denial, & Forward Key Isolation (V4)
 
+**`[Terminal 3 — Alice & Admin/Safe]`**
 ```shell
+# Revoke Bob's Read ACL via 2-of-3 organizationSafe
 node contracts/scripts/besu-bootstrap.mjs revoke-read "$FILE_ID" "$BOB_MEMBER_ID" "demo-revoke-bob-read"
 ```
 
-Verify revocation immediately:
-1. **Immediate gateway & contract denial:** Bob running
-   `./target/debug/cli download "$FILE_ID" 3 /tmp/bob-denied.txt` now
-   fails closed (`401 unauthorized`) because `AccessGovernance.canReadVersion`
-   returns `false` (and automatically invalidates any prior historical-read
-   grants for Bob on this file).
-2. **Forward cryptographic isolation:** Alice uploads V4 (`cli modify` without
-   passing `--reader "$BOB_MEMBER_ID"`):
-
-   ```shell
-   printf 'Post-revocation V4 update — Bob excluded\n' > "$DEMO_DIR/ledger-v4.txt"
-   ./target/debug/cli modify "$FILE_ID" "$DEMO_DIR/ledger-v4.txt"
-   ```
-
-   V4 is encrypted under a fresh DEK containing no HPKE envelope for Bob.
-3. **Explicit cryptographic limitation (be transparent during the demo):**
-   Revocation blocks future gateway/on-chain access and excludes Bob from all
-   new versions, but cannot retroactively erase plaintext or DEKs Bob already
-   decrypted before revocation (see
-   [`docs/architecture/recovery-and-revocation.md`](docs/architecture/recovery-and-revocation.md)).
-
-### 6.6 Explicit Session Revocation (`cli logout`)
-
+**`[Terminal 4 — Bob]`**
 ```shell
-./target/debug/cli logout --session-file /tmp/rrds-alice.session
-./target/debug/cli whoami || echo "Confirmed session revoked immediately on server"
+# Expected to fail immediately (live Besu ACL returns false & invalidates historical epochs)
+./target/debug/cli download "$FILE_ID" 3 /tmp/bob-revoked.txt \
+  || echo "Confirmed: Bob denied immediately after Safe revocation"
 ```
+
+**`[Terminal 3 — Alice & Admin/Safe]`**
+```shell
+# Forward cryptographic isolation: upload V4 under a brand-new DEK excluding Bob
+printf 'Post-revocation V4 update — Bob excluded\n' > "$DEMO_DIR/ledger-v4.txt"
+./target/debug/cli modify "$FILE_ID" "$DEMO_DIR/ledger-v4.txt"
+```
+
+*(Transparently note the cryptographic boundary: revocation blocks all future
+gateway/on-chain access and excludes Bob from V4's fresh DEK, while no system
+can erase plaintext Bob already decrypted before revocation.)*
+
+### 6.5 Explicit Session Revocation (`cli logout`)
+
+**`[Terminal 3 — Alice & Admin/Safe]`**
+```shell
+./target/debug/cli logout --session-file "$RRDS_SESSION_FILE"
+./target/debug/cli whoami || echo "Confirmed: bearer session revoked immediately server-side"
+```
+
+**What this establishes:** Unlike stateless JWTs, `DELETE /v1/auth/session`
+sets `revoked_at` in PostgreSQL and appends `auth.session.revoke`, invalidating
+the token instantaneously across all gateway replicas.
 
 ---
 
-## 7. Contract & Off-Chain Auditing
+## 7. Dual-Plane Auditing & Deterministic Indexer Rebuild
 
-RRDS provides two complementary, independently verifiable audit planes:
+### 7.1 Off-Chain Hash-Chained Audit Trail (`cli audit` & PostgreSQL Triggers)
 
-### 7.1 Off-Chain Hash-Chained Audit Trail (`cli audit` & PostgreSQL)
-
-Query the authenticated member audit trail (note: every `audit` query is itself
-appended as an `audit.query` event in the hash chain):
-
+**`[Terminal 3 — Alice & Admin/Safe]`**
 ```shell
-# Re-authenticate Alice if logged out in 6.6
-./target/debug/cli login --session-file /tmp/rrds-alice.session
+# Re-authenticate Alice after 6.5 logout
+./target/debug/cli login --session-file "$RRDS_SESSION_FILE"
 
-# Inspect recent events (file.create, file.version_append, file.version_restore,
-# file.envelope_update, file.access, auth.session, audit.query)
+# Query Alice's self-audited off-chain trail (appends an `audit.query` row first)
 ./target/debug/cli audit --limit 20
-
-# Filter specifically for append-only recovery actions
 ./target/debug/cli audit --action file.version_restore --limit 10
-```
 
-Verify tamper-evidence and append-only database enforcement directly in
-PostgreSQL:
-
-```shell
+# Inspect the Keccak-256 hash chain directly in PostgreSQL
 set -a && . ./.env && set +a
 docker compose --env-file .env -f infra/compose.yaml exec -T postgres \
   psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "
@@ -675,34 +656,28 @@ SELECT sequence,
        (record->>'block_number')::bigint AS block_number,
        resource_id,
        resource_version,
-       encode(previous_hash, 'hex') AS prev_hash,
-       encode(record_hash, 'hex') AS rec_hash
+       left(encode(previous_hash, 'hex'), 12) AS prev_hash,
+       left(encode(record_hash, 'hex'), 12) AS rec_hash
 FROM rrfs.gateway_audit_events
 ORDER BY sequence DESC
 LIMIT 12;
 "
-```
 
-Confirm:
-- Every row's `prev_hash` matches the preceding row's `rec_hash` (unbroken
-  Keccak-256 chain).
-- Attempting to tamper with the audit log as `rrfs_gateway` (or even as an
-  admin) is rejected by **both** least-privilege RBAC and the
-  `gateway_audit_no_update_or_delete` trigger:
-
-```shell
+# Prove append-only enforcement: DELETE as rrfs_gateway MUST fail
 docker compose --env-file .env -f infra/compose.yaml exec -T \
   -e PGPASSWORD="$RRFS_GATEWAY_PASSWORD" postgres \
   psql -U rrfs_gateway -d "$POSTGRES_DB" \
   -c "DELETE FROM rrfs.gateway_audit_events WHERE sequence = 1;" \
-  || echo "Confirmed: gateway_audit_events is strictly append-only"
+  || echo "Confirmed: gateway_audit_events is strictly append-only (RBAC + triggers)"
 ```
 
-### 7.2 On-Chain Contract & Governance Event Auditing
+**What this establishes:** Every routine read, login, failure, and recovery is
+chained (`prev_hash` == preceding row's `rec_hash`), and even a compromised
+gateway (`rrfs_gateway`) cannot delete, update, or truncate audit history.
 
-Inspect the immutable finalized contract logs captured by the indexer across
-`RrdsTimelockController`, `AccessGovernance`, and `FileRegistry`:
+### 7.2 On-Chain Contract & Governance Event Audit
 
+**`[Terminal 3 — Alice & Admin/Safe]`**
 ```shell
 docker compose --env-file .env -f infra/compose.yaml exec -T postgres \
   psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "
@@ -710,93 +685,74 @@ SELECT block_number,
        log_index,
        event_name,
        contract_address,
-       transaction_hash,
-       event_data
+       left(transaction_hash, 14) AS tx
 FROM rrfs.indexed_contract_events
 WHERE chain_id = 1337
-ORDER BY block_number ASC, log_index ASC;
+ORDER BY block_number DESC, log_index DESC
+LIMIT 25;
 "
 ```
 
-You should see the complete lifecycle in finalized block order:
-- **Timelock & Governance Setup:** `RoleGranted`, `CallScheduled`,
-  `CallExecuted`, `OrganizationRegistered`
-- **Identity & Key Custody:** `MemberRegistered`, `MemberKeyRegistered`
-- **File & Version Lifecycle:** `FilePolicyRegistered`, `FileCreated`,
-  `VersionAppended`, `CurrentHeadAdvanced`, `EnvelopeSetInitialized`
-- **ACL & Envelope Sharing Audit:** `ReadAccessGranted`,
-  `HistoricalReadAccessGranted`, `EnvelopeSetUpdated`, `ReadAccessRevoked`
+**What this establishes:** Shows the complete immutable Besu event trail
+(`RoleGranted`, `CallScheduled`, `CallExecuted`, `OrganizationRegistered`,
+`MemberRegistered`, `FolderCreated`, `FileCreated`, `VersionAppended`,
+`CurrentHeadAdvanced`, `EnvelopeSetInitialized`, `HistoricalReadAccessGranted`,
+`ReadAccessGranted`, `EnvelopeSetUpdated`, `ReadAccessRevoked`).
 
-### 7.3 Deterministic Projection Rebuild & Live On-Chain Verification
+### 7.3 Deterministic Projection Rebuild & Final Governance Check *(Optional Closer)*
 
-Demonstrate that PostgreSQL projections are purely derived and deterministically
-rebuildable from persisted finalized chain logs (stop Terminal 1 first, then
-run once with `--rebuild-projections`):
+In **`[Terminal 1 — Indexer]`**, press `Ctrl+C` to stop the running indexer,
+then run (in the **same Terminal 1**, where `rrfs_indexer`'s `DATABASE_URL` and
+`INDEXER_START_BLOCK` are exported):
 
+**`[Terminal 1 — Indexer]`**
 ```shell
 ./target/debug/indexer --rebuild-projections
 ```
 
-Finally, re-verify live on-chain Safe thresholds, timelock state, and
-organization authority directly against Besu:
+*(Expected log: `rebuilt indexer projections from persisted finalized events`,
+then resumes polling cleanly. If a stale checkpoint ever existed from an older
+chain, run `./target/debug/indexer --reindex-from-chain` instead.)*
 
+**`[Terminal 3 — Alice & Admin/Safe]`**
 ```shell
 node contracts/scripts/besu-bootstrap.mjs status
 ```
 
+**What this establishes:** Proves PostgreSQL read projections can be wiped and
+deterministically reconstructed from finalized Besu events with zero impact on
+`gateway_audit_events`.
+
 ---
 
-## 8. Scripted & Automated Cross-Domain Verification Proofs
+## 8. Automated Full-Stack Verification Suites (Backup / Sign-Off)
 
-For repeatable demonstrations or CI/maintainer sign-off, RRDS includes five
-automated suites covering the full stack:
+For automated verification or a 45-second one-command Q&A proof (see
+[`tests/README.md`](tests/README.md) for the complete catalog):
 
-1. **Zero-mock full-stack live E2E verification** (spawns real `indexer` as
-   `rrfs_indexer` and real `gateway` as `rrfs_gateway` against live 4-validator
-   Besu QBFT + `2-of-3` Safe v1.4.1 + live 2-peer Kubo/IPFS Cluster +
-   PostgreSQL `18.6` `rrfs_indexer_test`, exercising all 10 stages of good &
-   bad cases from `target/debug/cli`):
-
+1. **Zero-mock 10-stage full-stack live E2E** (spawns real `cli`, `gateway` as
+   `rrfs_gateway`, and `indexer` as `rrfs_indexer` against live Besu + `2-of-3`
+   Safe + 2-peer Cluster + PostgreSQL `rrfs_indexer_test`, never touching
+   `rrfs_dev`):
    ```shell
    node contracts/scripts/verify-full-stack-e2e.mjs
    ```
-
-2. **Scripted local CLI walkthrough** (health, identity, login, upload V1, `ls`,
-   `history`, download & `cmp` V1, corrupted V2, audit trail):
-
-   ```shell
-   sh scripts/demo-local.sh
-   ```
-
-3. **Cross-domain live E2E test** (spawns the real `target/debug/cli` binary
-   against a real Axum `services/gateway` server wired to the live 2-peer Kubo
-   + IPFS Cluster swarm — covering 1.15 MiB multi-chunk upload, 2-peer pin
-   quorum, download, V2 modify, historical-read fail-closed check + relayed
-   `cli share` + Bob download, append-only `cli restore` V1→V3 +
-   `file.version_restore` audit, plaintext/read-only/`MIN_PIN_REPLICAS=5`
-   negative cases, live `OrphanBlobCleaner` `DELETE /pins/{cid}`, and
-   `cli logout`):
-
-   ```shell
-   set -a && . ./.env && set +a
-   cargo test -p gateway \
-     cli_binary_through_real_gateway_to_live_dual_node_ipfs_cluster_end_to_end \
-     --locked --offline -- --ignored --nocapture
-   ```
-
-4. **Smart contract, audited Safe v1.4.1 (`2-of-3`), & gas-bound suite**
-   (37 Solidity + Node.js tests including `SafeGovernance.ts` and `GasBounds.ts`):
-
-   ```shell
-   pnpm --dir contracts exec hardhat test
-   ```
-
-5. **Live PostgreSQL `18.6` (`0001`–`0007` + 4-role RBAC) & live Besu QBFT tests**
-   (never target `rrfs_dev` for test runs; use a dedicated test database such as
-   `rrfs_indexer_test`):
-
+2. **All 18 live Rust integration tests** (4-role PostgreSQL RBAC, zero-mock
+   Postgres+Besu+IPFS login challenge & `429` rate-limiting, live Besu
+   governance indexing, dual-node Cluster failover, CLI→Gateway→Cluster E2E):
    ```shell
    set -a && . ./.env && set +a
    DATABASE_URL="${DATABASE_URL%/*}/rrfs_indexer_test" \
-     cargo test -p metadata-store -p indexer -p gateway --locked --offline -- --ignored
+   DATABASE_GATEWAY_URL="postgres://rrfs_gateway:${RRFS_GATEWAY_PASSWORD}@127.0.0.1:5432/rrfs_indexer_test" \
+   DATABASE_INDEXER_URL="postgres://rrfs_indexer:${RRFS_INDEXER_PASSWORD}@127.0.0.1:5432/rrfs_indexer_test" \
+   CONTRACT_TIMELOCK_ADDRESS=0x5a51c4bd51709838764c185b490221855e37e64d \
+   CONTRACT_ACCESS_GOVERNANCE_ADDRESS=0x04ec7bde5732ca6c5e04709641c53a564e1c5472 \
+   CONTRACT_FILE_REGISTRY_ADDRESS=0xeae1730d50eb47b7573c682afa2ee4995ba1968d \
+     cargo test -p metadata-store -p chain-adapter -p ipfs-adapter -p indexer -p gateway -p rrds-tests \
+       --locked --offline -- --ignored --test-threads=1
+   ```
+3. **Offline Rust workspace (`155` tests) & Hardhat Safe/contract suite (`37` tests):**
+   ```shell
+   cargo test --workspace --all-targets --locked --offline
+   pnpm --dir contracts exec hardhat test
    ```
